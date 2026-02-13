@@ -578,6 +578,7 @@ export function UnifiedApp() {
   // Firebase Authヘルパー - LIFF認証後にカスタムトークンでサインイン
   const signInWithLiffProfile = useCallback(async (userProfile: UserProfile) => {
     try {
+      alert('[DEBUG] Firebase Auth 開始: ' + userProfile.userId);
       console.log('[Firebase Auth] Creating custom token for LIFF user:', userProfile.userId);
       console.log('[Firebase Auth] Profile:', {
         userId: userProfile.userId,
@@ -588,6 +589,8 @@ export function UnifiedApp() {
       const createFirebaseToken = httpsCallable(functions, 'createFirebaseToken');
 
       console.log('[Firebase Auth] Calling createFirebaseToken...');
+      alert('[DEBUG] createFirebaseToken 呼び出し中...');
+
       const result = await createFirebaseToken({
         liffUserId: userProfile.userId,
         displayName: userProfile.displayName,
@@ -601,9 +604,12 @@ export function UnifiedApp() {
         throw new Error('Custom token is empty');
       }
 
+      alert('[DEBUG] カスタムトークン取得成功');
       console.log('[Firebase Auth] Custom token received, signing in...');
       const userCredential = await signInWithCustomToken(auth, token);
       console.log('[Firebase Auth] Successfully signed in! UID:', userCredential.user.uid);
+
+      alert('[DEBUG] Firebase Auth サインイン成功: ' + userCredential.user.uid);
 
       // 認証状態が反映されるまで少し待つ
       await new Promise(resolve => setTimeout(resolve, 500));
@@ -616,7 +622,7 @@ export function UnifiedApp() {
       });
       // エラーが発生してもLIFFログインは継続させる
       // ただし、ユーザーに通知する
-      alert('Firebase認証に失敗しました。Stripe登録を行う前にページを再読み込みしてください。\n\nエラー: ' + (error?.message || 'Unknown error'));
+      alert('[ERROR] Firebase認証失敗\n\nエラー: ' + (error?.message || 'Unknown error') + '\n\nコード: ' + (error?.code || 'none'));
     }
   }, []);
 

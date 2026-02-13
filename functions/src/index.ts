@@ -27,7 +27,9 @@ const stripeSecretKey = defineSecret('STRIPE_SECRET_KEY');
 let stripeInstance: Stripe | null = null;
 function getStripe(): Stripe {
   if (!stripeInstance) {
-    stripeInstance = new Stripe(stripeSecretKey.value(), {
+    // Trim the secret key to remove any whitespace/newlines
+    const secretKey = stripeSecretKey.value().trim();
+    stripeInstance = new Stripe(secretKey, {
       apiVersion: '2025-02-24.acacia',
     });
   }

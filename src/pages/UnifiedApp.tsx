@@ -263,7 +263,7 @@ interface MockProperty {
 
 // Firestoreコレクション名
 const PROPERTIES_COLLECTION = 'registeredProperties';
-const PUBLISHED_TASKS_COLLECTION = 'publishedTasks';
+const PUBLISHED_TASKS_COLLECTION = 'tasks'; // Cloud Functions と統一
 
 // Firestoreに物件を保存
 async function savePropertyToFirestore(property: MockProperty): Promise<boolean> {

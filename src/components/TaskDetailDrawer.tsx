@@ -8,9 +8,6 @@ import {
 } from './crew/PriceRating';
 import type { TaskForMap, PropertyPhoto } from '@/types';
 import { GRACE_PERIOD_MS, PLATFORM_FEE_RATE } from '@/types/schema';
-import { createPaymentIntent } from '@/lib/stripe';
-import { doc, updateDoc } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
 
 interface PropertyInfo {
   name: string;
@@ -84,38 +81,22 @@ export function TaskDetailDrawer({
 
     setIsProcessing(true);
     try {
-      // 1. Create Stripe Payment Intent (仮売上)
-      const platformFee = Math.round(task.pricing.amount * PLATFORM_FEE_RATE);
-      const crewPayout = task.pricing.amount - platformFee;
+      // Match task (Cloud Function)
+      // Payment Intent は matchTask Cloud Function 内で自動作成されます
+      const result = await matchTask(task.id, currentUserId);
 
-      const paymentResult = await createPaymentIntent(
-        task.pricing.amount,
-        task.id,
-        `${task.propertyName || '物件'} 清掃代金`
-      );
+      console.log('[Match] Success:', result);
 
-      if (!paymentResult.success || !paymentResult.paymentIntentId) {
-        alert('決済処理に失敗しました。もう一度お試しください。');
-        return;
-      }
-
-      // 2. Match task (Cloud Function)
-      await matchTask(task.id, currentUserId);
-
-      // 3. Update Firestore with payment information
-      await updateDoc(doc(db, 'tasks', task.id), {
-        'payment.stripePaymentIntentId': paymentResult.paymentIntentId,
-        'payment.capturedAt': null,
-        'payment.platformFee': platformFee,
-        'payment.crewPayout': crewPayout,
-      });
-
-      alert('案件に応募しました！決済の仮売上を作成しました。');
+      alert('✅ 案件に応募しました！清掃日時になったら作業を開始してください。');
       onClose();
+      if (onApply) {
+        onApply(task.id);
+      }
       onRefresh?.();
-    } catch (error) {
-      console.error('Match failed:', error);
-      alert('応募に失敗しました。もう一度お試しください。');
+    } catch (error: any) {
+      console.error('[Match] Failed:', error);
+      const errorMessage = error?.message || '不明なエラー';
+      alert(`応募に失敗しました。\n\nエラー: ${errorMessage}\n\nもう一度お試しください。`);
     } finally {
       setIsProcessing(false);
     }

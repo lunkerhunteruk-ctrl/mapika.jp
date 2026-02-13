@@ -13,11 +13,14 @@ export const stripePromise = loadStripe(stripePublicKey);
 /**
  * Payment Intent作成（仮売上）
  * マッチング時に呼び出す
+ *
+ * Note: この関数は使用されていません。代わりに Cloud Functions の createPaymentIntent を使用してください。
+ * @deprecated Use Cloud Functions createPaymentIntent instead
  */
 export async function createPaymentIntent(
-  amount: number,
-  taskId: string,
-  description: string = '清掃代金'
+  _amount: number,
+  _taskId: string,
+  _description: string = '清掃代金'
 ): Promise<{
   success: boolean;
   paymentIntentId?: string;
@@ -26,29 +29,11 @@ export async function createPaymentIntent(
   crewAmount?: number;
   error?: string;
 }> {
-  try {
-    const response = await fetch('https://mapika.jp/api/stripe-create-payment.php', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        amount,
-        taskId,
-        description,
-        platformFeePercent: 20, // 20%手数料
-      }),
-    });
-
-    const data = await response.json();
-    return data;
-  } catch (error) {
-    console.error('[Stripe] Create payment error:', error);
-    return {
-      success: false,
-      error: '決済の初期化に失敗しました',
-    };
-  }
+  console.warn('[Stripe] This function is deprecated. Payment Intent should be created via matchTask Cloud Function.');
+  return {
+    success: false,
+    error: '決済処理は matchTask Cloud Function で自動的に行われます',
+  };
 }
 
 /**

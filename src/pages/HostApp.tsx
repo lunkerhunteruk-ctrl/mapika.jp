@@ -1,17 +1,20 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useLiff } from '@/hooks/useLiff';
 import { Drawer } from '@/components/ui/Drawer';
 import { PropertyForm } from '@/components/host/PropertyForm';
 import { TaskCreateForm, type TaskFormData } from '@/components/host/TaskCreateForm';
 import { PriceAnalyzer } from '@/components/host/PriceAnalyzer';
 import {
-  PropertyStatusCard,
   PropertyStatusDemo,
   type PropertyStatus,
 } from '@/components/host/PropertyStatusCard';
 import type { Property, CreateInput } from '@/types';
+import { collection, addDoc, getDoc, doc, GeoPoint, Timestamp, query, where, onSnapshot } from 'firebase/firestore';
+import { db } from '@/lib/firebase';
+import { useHostTasks } from '@/hooks/useTasks';
 
 // デモ用のモック物件（ステータス付き）
+// @ts-ignore - Kept for future reference
 const MOCK_PROPERTIES: Array<{
   id: string;
   name: string;
@@ -82,6 +85,7 @@ const MOCK_PROPERTIES: Array<{
 ];
 
 // デモ用のモックタスク
+// @ts-ignore - Kept for future reference
 const MOCK_TASKS = [
   {
     id: 'task-1',
@@ -115,41 +119,165 @@ export function HostApp() {
   const { isReady, isLoggedIn, profile, login, logout, error } = useLiff('host');
   const [activeTab, setActiveTab] = useState<TabType>('home');
   const [activeModal, setActiveModal] = useState<ModalType>(null);
-  const [properties, setProperties] = useState(MOCK_PROPERTIES);
-  const [tasks, setTasks] = useState(MOCK_TASKS);
+  const [properties, setProperties] = useState<Array<{ id: string; name: string; taskCount: number; status: PropertyStatus }>>([]);
+  const [propertiesLoading, setPropertiesLoading] = useState(true);
+  const [propertiesError, setPropertiesError] = useState<string | null>(null);
   const [showPriceAnalyzer, setShowPriceAnalyzer] = useState(false);
   const [showStatusDemo, setShowStatusDemo] = useState(false);
 
-  const handleAddProperty = useCallback((property: CreateInput<Property>) => {
-    // TODO: Firestoreに保存
-    console.log('[HostApp] Add property:', property);
-    const newProperty = {
-      id: `prop-${Date.now()}`,
-      name: property.name,
-      taskCount: 0,
-      status: 'vacant' as PropertyStatus,
-    };
-    setProperties((prev) => [...prev, newProperty]);
-    setActiveModal(null);
-    alert('物件を登録しました！');
-  }, []);
+  // Fetch tasks from Firestore
+  const { tasks: firestoreTasks } = useHostTasks(profile?.userId || '');
 
-  const handleCreateTask = useCallback((data: TaskFormData) => {
-    // TODO: Firestoreに保存
-    console.log('[HostApp] Create task:', data);
-    const property = properties.find((p) => p.id === data.propertyId);
-    const newTask = {
-      id: `task-${Date.now()}`,
-      propertyName: property?.name || '不明',
-      status: 'open',
-      scheduledDate: data.scheduledDate,
-      amount: data.amount,
-      isEmergency: data.isEmergency,
-    };
-    setTasks((prev) => [newTask, ...prev]);
-    setActiveModal(null);
-    alert('清掃依頼を作成しました！');
-  }, [properties]);
+  // Fetch properties from Firestore
+  useEffect(() => {
+    if (!isLoggedIn || !profile?.userId) {
+      setPropertiesLoading(false);
+      return;
+    }
+
+    setPropertiesLoading(true);
+    setPropertiesError(null);
+
+    const q = query(
+      collection(db, 'properties'),
+      where('hostId', '==', profile.userId)
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const propertyList = snapshot.docs.map((doc) => ({
+          id: doc.id,
+          name: doc.data().name || '無名の物件',
+          taskCount: 0, // TODO: Count tasks for this property
+          status: 'vacant' as PropertyStatus,
+        }));
+        setProperties(propertyList);
+        setPropertiesLoading(false);
+      },
+      (err) => {
+        console.error('Properties fetch error:', err);
+        setPropertiesError('物件の読み込みに失敗しました');
+        setPropertiesLoading(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [isLoggedIn, profile?.userId]);
+
+  // Refresh properties manually
+  const refreshProperties = useCallback(() => {
+    if (!profile?.userId) {
+      alert('ユーザー情報が取得できません');
+      return;
+    }
+
+    setPropertiesLoading(true);
+    setPropertiesError(null);
+
+    // Force re-fetch by toggling state
+    const q = query(
+      collection(db, 'properties'),
+      where('hostId', '==', profile.userId)
+    );
+
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const propertyList = snapshot.docs.map((doc) => ({
+          id: doc.id,
+          name: doc.data().name || '無名の物件',
+          taskCount: 0,
+          status: 'vacant' as PropertyStatus,
+        }));
+        setProperties(propertyList);
+        setPropertiesLoading(false);
+      },
+      (err) => {
+        console.error('Properties refresh error:', err);
+        setPropertiesError('物件の読み込みに失敗しました');
+        setPropertiesLoading(false);
+      }
+    );
+  }, [profile?.userId]);
+
+  const handleAddProperty = useCallback(async (property: CreateInput<Property>) => {
+    if (!profile?.userId) {
+      alert('ユーザー情報が取得できません');
+      return;
+    }
+
+    try {
+      // Save property to Firestore
+      const propertyData = {
+        ...property,
+        hostId: profile.userId,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      };
+
+      await addDoc(collection(db, 'properties'), propertyData);
+
+      setActiveModal(null);
+      alert('✅ 物件を登録しました！');
+    } catch (error) {
+      console.error('[HostApp] Add property failed:', error);
+      alert('登録に失敗しました。もう一度お試しください。');
+    }
+  }, [profile]);
+
+  const handleCreateTask = useCallback(async (data: TaskFormData) => {
+    if (!profile?.userId) {
+      alert('ユーザー情報が取得できません');
+      return;
+    }
+
+    try {
+      // 1. Get property details from Firestore
+      const propertyDoc = await getDoc(doc(db, 'properties', data.propertyId));
+      if (!propertyDoc.exists()) {
+        alert('物件が見つかりません');
+        return;
+      }
+
+      const propertyData = propertyDoc.data();
+      const geoPoint = propertyData.location || new GeoPoint(35.6812, 139.7671); // Default: Tokyo
+
+      // 2. Parse scheduled date
+      const scheduledDateObj = new Date(data.scheduledDate + 'T' + data.checkoutTime);
+
+      // 3. Create task in Firestore
+      const taskData = {
+        propertyId: data.propertyId,
+        hostId: profile.userId,
+        status: 'open',
+        pricing: {
+          model: data.pricingModel,
+          amount: data.amount,
+          currency: 'jpy',
+          estimated_hours: data.estimatedHours,
+        },
+        is_emergency: data.isEmergency,
+        geo: geoPoint,
+        assignedCrewId: null,
+        matchedAt: null,
+        scheduledDate: Timestamp.fromDate(scheduledDateObj),
+        checkoutTime: data.checkoutTime,
+        notes: data.notes || '',
+        repostedCount: 0,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      };
+
+      await addDoc(collection(db, 'tasks'), taskData);
+
+      setActiveModal(null);
+      alert('✅ 清掃依頼を作成しました！クルーのマップに表示されます。');
+    } catch (error) {
+      console.error('[HostApp] Create task failed:', error);
+      alert('作成に失敗しました。もう一度お試しください。');
+    }
+  }, [profile]);
 
   const getStatusLabel = (status: string) => {
     const labels: Record<string, { text: string; color: string }> = {
@@ -251,7 +379,7 @@ export function HostApp() {
               <div className="bg-white rounded-xl p-4 shadow-sm">
                 <p className="text-gray-500 text-sm">進行中タスク</p>
                 <p className="text-3xl font-bold text-emerald-600">
-                  {tasks.filter((t) => t.status !== 'completed').length}
+                  {firestoreTasks.filter((t) => t.status !== 'completed').length}
                 </p>
               </div>
             </div>
@@ -296,14 +424,14 @@ export function HostApp() {
             {/* Recent Tasks */}
             <div className="bg-white rounded-xl p-4 shadow-sm">
               <h2 className="font-bold text-gray-800 mb-4">最近のタスク</h2>
-              {tasks.length === 0 ? (
+              {firestoreTasks.length === 0 ? (
                 <div className="text-center py-8 text-gray-400">
                   <p className="text-4xl mb-2">📭</p>
                   <p>まだタスクはありません</p>
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {tasks.slice(0, 5).map((task) => {
+                  {firestoreTasks.slice(0, 5).map((task) => {
                     const status = getStatusLabel(task.status);
                     return (
                       <div
@@ -312,21 +440,23 @@ export function HostApp() {
                       >
                         <div className="flex-1">
                           <div className="flex items-center gap-2">
-                            {task.isEmergency && (
+                            {task.is_emergency && (
                               <span className="text-red-500">🚨</span>
                             )}
                             <p className="font-medium text-gray-800 text-sm">
-                              {task.propertyName}
+                              {task.propertyName || '物件'}
                             </p>
                           </div>
-                          <p className="text-xs text-gray-500">{task.scheduledDate}</p>
+                          <p className="text-xs text-gray-500">
+                            {new Date(task.scheduledDate.seconds * 1000).toLocaleDateString('ja-JP')}
+                          </p>
                         </div>
                         <div className="flex items-center gap-2">
                           <span className={`px-2 py-0.5 rounded-full text-xs ${status.color}`}>
                             {status.text}
                           </span>
                           <span className="text-sm font-bold text-gray-700">
-                            ¥{task.amount.toLocaleString()}
+                            ¥{task.pricing.amount.toLocaleString()}
                           </span>
                         </div>
                       </div>
@@ -345,21 +475,39 @@ export function HostApp() {
               <h2 className="text-lg font-bold text-gray-800">登録物件</h2>
               <div className="flex gap-2">
                 <button
-                  onClick={() => setShowStatusDemo(true)}
-                  className="px-3 py-2 bg-gray-100 text-gray-600 text-xs font-medium rounded-lg"
+                  onClick={refreshProperties}
+                  disabled={propertiesLoading}
+                  className="px-3 py-2 bg-blue-100 text-blue-600 text-xs font-medium rounded-lg hover:bg-blue-200 disabled:opacity-50 flex items-center gap-1"
                 >
-                  🎨 デモ
+                  {propertiesLoading ? '⏳' : '🔄'} 更新
                 </button>
                 <button
                   onClick={() => setActiveModal('property')}
-                  className="px-4 py-2 bg-emerald-500 text-white text-sm font-medium rounded-lg"
+                  className="px-4 py-2 bg-emerald-500 text-white text-sm font-medium rounded-lg hover:bg-emerald-600"
                 >
                   + 追加
                 </button>
               </div>
             </div>
 
-            {properties.length === 0 ? (
+            {/* Loading State */}
+            {propertiesLoading && properties.length === 0 ? (
+              <div className="text-center py-12 bg-white rounded-xl">
+                <div className="animate-spin rounded-full h-12 w-12 border-4 border-emerald-500 border-t-transparent mx-auto mb-4" />
+                <p className="text-gray-500">物件を読み込み中...</p>
+              </div>
+            ) : propertiesError ? (
+              <div className="text-center py-12 bg-white rounded-xl">
+                <p className="text-4xl mb-4">⚠️</p>
+                <p className="text-red-600 mb-4">{propertiesError}</p>
+                <button
+                  onClick={refreshProperties}
+                  className="px-6 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600"
+                >
+                  再読み込み
+                </button>
+              </div>
+            ) : properties.length === 0 ? (
               <div className="text-center py-12 bg-white rounded-xl">
                 <p className="text-4xl mb-4">🏠</p>
                 <p className="text-gray-500 mb-4">物件を登録しましょう</p>
@@ -373,21 +521,19 @@ export function HostApp() {
             ) : (
               <div className="space-y-3">
                 {properties.map((property) => (
-                  <PropertyStatusCard
+                  <div
                     key={property.id}
-                    propertyName={property.name}
-                    propertyImage={property.image}
-                    status={property.status}
-                    nextCheckIn={property.nextCheckIn}
-                    nextCheckOut={property.nextCheckOut}
-                    guestName={property.guestName}
-                    crewName={property.crewName}
-                    startedAt={property.startedAt}
+                    className="bg-white rounded-xl p-4 shadow-sm cursor-pointer hover:bg-gray-50"
                     onClick={() => {
                       // TODO: 物件詳細を開く
                       alert(`${property.name} を選択`);
                     }}
-                  />
+                  >
+                    <h3 className="font-bold text-gray-800">{property.name}</h3>
+                    <p className="text-sm text-gray-500 mt-1">
+                      タスク数: {property.taskCount}
+                    </p>
+                  </div>
                 ))}
               </div>
             )}
@@ -427,22 +573,24 @@ export function HostApp() {
 
             {/* Task List */}
             <div className="space-y-3">
-              {tasks.map((task) => {
+              {firestoreTasks.map((task) => {
                 const status = getStatusLabel(task.status);
                 return (
                   <div
                     key={task.id}
                     className={`bg-white rounded-xl p-4 shadow-sm border-l-4 ${
-                      task.isEmergency ? 'border-red-500' : 'border-transparent'
+                      task.is_emergency ? 'border-red-500' : 'border-transparent'
                     }`}
                   >
                     <div className="flex justify-between items-start mb-2">
                       <div>
                         <div className="flex items-center gap-2">
-                          {task.isEmergency && <span>🚨</span>}
-                          <h3 className="font-bold text-gray-800">{task.propertyName}</h3>
+                          {task.is_emergency && <span>🚨</span>}
+                          <h3 className="font-bold text-gray-800">{task.propertyName || '物件'}</h3>
                         </div>
-                        <p className="text-sm text-gray-500">{task.scheduledDate}</p>
+                        <p className="text-sm text-gray-500">
+                          {new Date(task.scheduledDate.seconds * 1000).toLocaleDateString('ja-JP')}
+                        </p>
                       </div>
                       <span className={`px-3 py-1 rounded-full text-xs font-medium ${status.color}`}>
                         {status.text}
@@ -451,11 +599,11 @@ export function HostApp() {
 
                     <div className="flex justify-between items-center">
                       <span className="text-lg font-bold text-gray-800">
-                        ¥{task.amount.toLocaleString()}
+                        ¥{task.pricing.amount.toLocaleString()}
                       </span>
-                      {task.crewName && (
+                      {task.assignedCrewId && (
                         <span className="text-sm text-gray-500">
-                          担当: {task.crewName}
+                          担当: クルー
                         </span>
                       )}
                     </div>

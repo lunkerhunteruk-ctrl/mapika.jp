@@ -8,6 +8,9 @@ import {
 } from './crew/PriceRating';
 import type { TaskForMap, PropertyPhoto } from '@/types';
 import { GRACE_PERIOD_MS, PLATFORM_FEE_RATE } from '@/types/schema';
+import { createPaymentIntent } from '@/lib/stripe';
+import { doc, updateDoc } from 'firebase/firestore';
+import { db } from '@/lib/firebase';
 
 interface PropertyInfo {
   name: string;
@@ -79,8 +82,33 @@ export function TaskDetailDrawer({
 
     setIsProcessing(true);
     try {
+      // 1. Create Stripe Payment Intent (仮売上)
+      const platformFee = Math.round(task.pricing.amount * PLATFORM_FEE_RATE);
+      const crewPayout = task.pricing.amount - platformFee;
+
+      const paymentResult = await createPaymentIntent(
+        task.pricing.amount,
+        task.id,
+        `${task.propertyName || '物件'} 清掃代金`
+      );
+
+      if (!paymentResult.success || !paymentResult.paymentIntentId) {
+        alert('決済処理に失敗しました。もう一度お試しください。');
+        return;
+      }
+
+      // 2. Match task (Cloud Function)
       await matchTask(task.id, currentUserId);
-      alert('案件に応募しました！');
+
+      // 3. Update Firestore with payment information
+      await updateDoc(doc(db, 'tasks', task.id), {
+        'payment.stripePaymentIntentId': paymentResult.paymentIntentId,
+        'payment.capturedAt': null,
+        'payment.platformFee': platformFee,
+        'payment.crewPayout': crewPayout,
+      });
+
+      alert('案件に応募しました！決済の仮売上を作成しました。');
       onClose();
       onRefresh?.();
     } catch (error) {
@@ -192,7 +220,7 @@ export function TaskDetailDrawer({
         {/* Emergency Badge */}
         {task.is_emergency && (
           <div className="bg-red-50 border border-red-200 rounded-lg p-3 flex items-center gap-2 animate-pulse">
-            <span className="text-2xl">🚨</span>
+            <svg className="w-6 h-6 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
             <div>
               <p className="font-bold text-red-700">緊急案件</p>
               <p className="text-sm text-red-600">早急な対応が必要です</p>
@@ -203,7 +231,7 @@ export function TaskDetailDrawer({
         {/* Reposted Badge */}
         {task.repostedCount > 0 && (
           <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 flex items-center gap-2">
-            <span className="text-xl">🔄</span>
+            <svg className="w-5 h-5 text-yellow-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
             <div>
               <p className="font-medium text-yellow-700">再募集案件</p>
               <p className="text-xs text-yellow-600">
@@ -279,7 +307,10 @@ export function TaskDetailDrawer({
         {/* Notes */}
         {task.notes && (
           <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3">
-            <p className="text-xs text-yellow-700 font-medium mb-1">📝 メモ</p>
+            <p className="text-xs text-yellow-700 font-medium mb-1 flex items-center gap-1">
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              メモ
+            </p>
             <p className="text-sm text-yellow-800">{task.notes}</p>
           </div>
         )}
@@ -304,7 +335,7 @@ export function TaskDetailDrawer({
                 transition-all active:scale-98 disabled:opacity-50
                 ${task.is_emergency
                   ? 'bg-red-500 hover:bg-red-600'
-                  : 'bg-blue-500 hover:bg-blue-600'
+                  : 'bg-[#00BF00] hover:bg-[#00A000]'
                 }
               `}
             >
@@ -316,10 +347,10 @@ export function TaskDetailDrawer({
           {task.status === 'matched' && isAssignedCrew && userRole === 'crew' && onStartWork && (
             <button
               onClick={() => onStartWork(task)}
-              className="w-full py-4 rounded-xl font-bold text-white text-lg bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 transition-all active:scale-98 shadow-lg"
+              className="w-full py-4 rounded-xl font-bold text-white text-lg bg-gradient-to-r from-[#00BF00] to-teal-500 hover:from-[#00A000] hover:to-teal-600 transition-all active:scale-98 shadow-lg"
             >
               <span className="flex items-center justify-center gap-2">
-                <span className="text-xl">🧹</span>
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707"/><circle cx="12" cy="12" r="4"/></svg>
                 清掃を開始する
               </span>
             </button>
@@ -339,7 +370,7 @@ export function TaskDetailDrawer({
           {showCancelConfirm && (
             <div className="bg-red-50 border border-red-200 rounded-xl p-4 space-y-3">
               <div className="flex items-start gap-2">
-                <span className="text-xl">⚠️</span>
+                <svg className="w-5 h-5 text-red-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
                 <div>
                   <p className="font-bold text-red-700">キャンセルしますか？</p>
                   {!isWithinGracePeriod() && userRole === 'crew' && (
@@ -383,8 +414,9 @@ export function TaskDetailDrawer({
 
           {/* Chat Button (Matched/In Progress) */}
           {['matched', 'in_progress'].includes(task.status) && (isAssignedCrew || isHost) && (
-            <button className="w-full py-3 bg-blue-50 text-blue-600 rounded-xl font-medium">
-              💬 チャットを開く
+            <button className="w-full py-3 bg-blue-50 text-blue-600 rounded-xl font-medium flex items-center justify-center gap-2">
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>
+              チャットを開く
             </button>
           )}
 

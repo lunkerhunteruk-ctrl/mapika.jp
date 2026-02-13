@@ -12,6 +12,11 @@ import {
 } from '@/components/crew/PriceRating';
 import type { TaskForMap } from '@/types';
 import type { CleaningReport } from '@/components/crew/CleaningReportForm';
+import { analyzeCleaningReport, createStripeAccount, createStripeAccountLink } from '@/lib/functions';
+import { capturePayment, cancelPayment, sendMeterEvent } from '@/lib/stripe';
+import { doc, updateDoc, Timestamp, getDoc } from 'firebase/firestore';
+import { db } from '@/lib/firebase';
+import type { User } from '@/types/schema';
 
 // 2点間の距離を計算（km）- Haversine formula
 function calculateDistance(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -148,6 +153,8 @@ export function CrewApp() {
   const [isLocating, setIsLocating] = useState(false);
   const [workflowTask, setWorkflowTask] = useState<TaskForMap | null>(null);
   const [showFilters, setShowFilters] = useState(false);
+  const [stripeAccountId, setStripeAccountId] = useState<string | null>(null);
+  const [isSettingUpStripe, setIsSettingUpStripe] = useState(false);
 
   // 位置情報取得
   useEffect(() => {
@@ -169,6 +176,25 @@ export function CrewApp() {
       );
     }
   }, [isLoggedIn, userLocation]);
+
+  // Stripe Account ID取得
+  useEffect(() => {
+    if (!profile?.userId) return;
+
+    const fetchStripeAccount = async () => {
+      try {
+        const userDoc = await getDoc(doc(db, 'users', profile.userId));
+        if (userDoc.exists()) {
+          const userData = userDoc.data() as User;
+          setStripeAccountId(userData.stripeAccountId || null);
+        }
+      } catch (error) {
+        console.error('Failed to fetch Stripe account:', error);
+      }
+    };
+
+    fetchStripeAccount();
+  }, [profile?.userId]);
 
   // Firestoreタスクがあればそれを、なければモックを使用
   const allTasks = firestoreTasks.length > 0 ? firestoreTasks : MOCK_TASKS;
@@ -224,6 +250,44 @@ export function CrewApp() {
     setTimeout(() => setSelectedTask(null), 300);
   }, []);
 
+  // Stripe Connect設定
+  const handleSetupStripe = useCallback(async () => {
+    if (!profile?.userId) return;
+
+    setIsSettingUpStripe(true);
+    try {
+      let accountId = stripeAccountId;
+
+      // 1. Stripe Accountがなければ作成
+      if (!accountId) {
+        const result = await createStripeAccount(
+          profile.userId,
+          profile.userId + '@mapika.jp' // 仮のメールアドレス
+        );
+        accountId = result.accountId;
+        setStripeAccountId(accountId);
+      }
+
+      // 2. Onboarding Link作成
+      const returnUrl = window.location.origin + '/crew';
+      const refreshUrl = window.location.origin + '/crew';
+
+      const linkResult = await createStripeAccountLink(
+        accountId,
+        returnUrl,
+        refreshUrl
+      );
+
+      // 3. Stripe Onboarding画面へ遷移
+      window.location.href = linkResult.url;
+    } catch (error) {
+      console.error('Stripe setup failed:', error);
+      alert('報酬受取設定の開始に失敗しました。もう一度お試しください。');
+    } finally {
+      setIsSettingUpStripe(false);
+    }
+  }, [profile, stripeAccountId]);
+
   const handleApply = useCallback((taskId: string) => {
     // TODO: Firestore更新処理
     console.log('[CrewApp] Apply to task:', taskId);
@@ -238,12 +302,98 @@ export function CrewApp() {
   }, [handleCloseDrawer]);
 
   // 清掃完了
-  const handleCleaningComplete = useCallback((report: CleaningReport) => {
+  const handleCleaningComplete = useCallback(async (report: CleaningReport) => {
     console.log('[CrewApp] Cleaning completed:', report);
-    alert('清掃レポートを送信しました！');
-    setWorkflowTask(null);
-    // TODO: Refresh tasks
-  }, []);
+
+    try {
+      // 1. Get task data
+      const task = workflowTask;
+      if (!task || !task.payment?.stripePaymentIntentId) {
+        alert('タスク情報が見つかりません');
+        return;
+      }
+
+      // 2. Extract image URLs from report
+      const imageUrls = report.photos
+        .map(photo => photo.url)
+        .filter((url): url is string => url !== undefined);
+
+      // 3. Call AI inspection
+      alert('AI検品を開始しています...');
+      const analysisResult = await analyzeCleaningReport(task.id, imageUrls);
+
+      // 4. Handle AI inspection result
+      if (analysisResult.status === 'approved') {
+        // AI検品合格 → 売上確定
+        const captureResult = await capturePayment(task.payment.stripePaymentIntentId);
+
+        if (!captureResult.success) {
+          alert('決済確定に失敗しました。管理者に連絡してください。');
+          return;
+        }
+
+        // Update Firestore task status
+        await updateDoc(doc(db, 'tasks', task.id), {
+          status: 'completed',
+          'payment.capturedAt': Timestamp.now(),
+        });
+
+        // 5. Send Billing Meter Event（使用量メーター送信）
+        try {
+          // ホストのStripe Customer IDを取得
+          const hostDoc = await getDoc(doc(db, 'users', task.hostId));
+          if (hostDoc.exists()) {
+            const hostData = hostDoc.data() as User;
+            if (hostData.stripeCustomerId) {
+              await sendMeterEvent(
+                hostData.stripeCustomerId,
+                task.payment.platformFee,
+                task.id,
+                'cleaning_task_completed'
+              );
+              console.log('✅ Meter event sent:', task.payment.platformFee);
+            }
+          }
+        } catch (meterError) {
+          // メーター送信失敗しても処理は続行（ログのみ）
+          console.warn('⚠️ Meter event failed (non-critical):', meterError);
+        }
+
+        alert('🎉 AI検品合格！決済が完了しました。報酬が確定しました！');
+      } else {
+        // AI検品不合格 → 決済キャンセル
+        const cancelResult = await cancelPayment(
+          task.payment.stripePaymentIntentId,
+          'AI検品不合格'
+        );
+
+        if (!cancelResult.success) {
+          alert('決済キャンセルに失敗しました。管理者に連絡してください。');
+          return;
+        }
+
+        // Update Firestore task status
+        await updateDoc(doc(db, 'tasks', task.id), {
+          status: 'cancelled',
+          'cancelInfo.cancelledAt': Timestamp.now(),
+          'cancelInfo.cancelledBy': 'system',
+          'cancelInfo.reason': 'AI検品不合格',
+          'cancelInfo.wasGracePeriod': false,
+          'cancelInfo.penaltyApplied': true,
+        });
+
+        const issues = analysisResult.issues.join('\n- ');
+        alert(`❌ AI検品不合格\n\n問題点:\n- ${issues}\n\n決済をキャンセルしました。`);
+      }
+
+      setWorkflowTask(null);
+      // Refresh tasks
+      window.location.reload();
+    } catch (error) {
+      console.error('Cleaning completion failed:', error);
+      alert('処理中にエラーが発生しました。もう一度お試しください。');
+    }
+  }, [workflowTask]);
 
   // 初期化中
   if (!isReady) {
@@ -267,7 +417,7 @@ export function CrewApp() {
           <p className="text-gray-600 mb-4">{error.message}</p>
           <button
             onClick={() => window.location.reload()}
-            className="px-4 py-2 bg-blue-500 text-white rounded-lg"
+            className="px-4 py-2 bg-[#00BF00] text-white rounded-lg hover:bg-[#00A000]"
           >
             再読み込み
           </button>
@@ -285,7 +435,7 @@ export function CrewApp() {
           <p className="text-lg text-white/80 mb-8">Crew App</p>
           <button
             onClick={login}
-            className="px-8 py-4 bg-white text-blue-600 font-bold rounded-xl shadow-lg hover:shadow-xl transition-shadow"
+            className="px-8 py-4 bg-white text-[#00BF00] font-bold rounded-xl shadow-lg hover:shadow-xl transition-shadow"
           >
             LINEでログイン
           </button>
@@ -320,147 +470,150 @@ export function CrewApp() {
         </button>
       </header>
 
-      {/* Nearby Tasks Info Bar */}
+      {/* Blue Info Bar (Map tab only) */}
       {activeTab === 'map' && (
-        <div className="bg-gradient-to-r from-blue-500 to-blue-600 text-white">
-          {/* メイン情報 */}
-          <div className="px-4 py-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                {isLocating ? (
-                  <span className="animate-pulse">📍 位置情報取得中...</span>
-                ) : userLocation ? (
-                  <div>
-                    <p className="font-bold text-lg">
-                      🎯 <span className="text-yellow-300">{nearbyCount}件</span>の案件
-                    </p>
-                    <p className="text-xs text-white/70">
-                      {selectedRadius > 0 ? `${selectedRadius}km以内` : '全エリア'}
-                      {selectedRating > 0 && ` / ★${selectedRating}以上`}
-                    </p>
-                  </div>
-                ) : (
-                  <span className="text-sm">📍 位置情報を許可してください</span>
-                )}
-              </div>
-
-              {/* フィルターボタン */}
-              <button
-                onClick={() => setShowFilters(!showFilters)}
-                className={`px-4 py-2 rounded-full text-sm font-medium transition-all ${
-                  showFilters || selectedRating > 0
-                    ? 'bg-white text-blue-600'
-                    : 'bg-white/20 text-white hover:bg-white/30'
-                }`}
-              >
-                🎚️ フィルター
-                {(selectedRadius !== 5 || selectedRating > 0) && (
-                  <span className="ml-1 px-1.5 py-0.5 bg-yellow-400 text-yellow-900 rounded-full text-xs">
-                    ON
-                  </span>
-                )}
-              </button>
-            </div>
+        <div className="bg-[#3B82F6] px-4 py-3 flex items-center justify-between flex-shrink-0">
+          <div className="flex items-center gap-2 text-white">
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
+              <path d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/>
+            </svg>
+            <span className="font-bold text-yellow-300 text-lg">{nearbyCount}件</span>
+            <span className="text-sm">/ {totalCount}件中</span>
+            {selectedRadius > 0 && (
+              <span className="text-xs opacity-80">
+                {selectedRadius}km以内
+              </span>
+            )}
           </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                setIsLocating(true);
+                navigator.geolocation.getCurrentPosition(
+                  (pos) => {
+                    setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+                    setIsLocating(false);
+                  },
+                  () => setIsLocating(false),
+                  { enableHighAccuracy: true, timeout: 5000 }
+                );
+              }}
+              disabled={isLocating}
+              className="px-4 py-2 bg-white/20 hover:bg-white/30 rounded-full text-white text-sm flex items-center gap-1 transition-colors disabled:opacity-50"
+            >
+              {isLocating ? (
+                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+                </svg>
+              )}
+              場所
+            </button>
+            <button
+              onClick={() => setShowFilters(!showFilters)}
+              className="px-4 py-2 bg-white/20 hover:bg-white/30 rounded-full text-white text-sm flex items-center gap-1 transition-colors"
+            >
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/>
+              </svg>
+              フィルター
+            </button>
+          </div>
+        </div>
+      )}
 
-          {/* フィルターパネル（展開時） */}
-          {showFilters && (
-            <div className="px-4 pb-4 space-y-3 border-t border-white/20 pt-3">
-              {/* 距離フィルター */}
-              <div>
-                <p className="text-xs text-white/70 mb-2">📍 距離</p>
-                <div className="flex gap-1 flex-wrap">
-                  {RADIUS_OPTIONS.map((option) => (
+      {/* Filter Panel (below blue bar when active) */}
+      {activeTab === 'map' && showFilters && (
+        <div className="bg-white border-b shadow-sm flex-shrink-0">
+          <div className="px-4 py-3 space-y-3">
+            {/* 案件数表示 */}
+            <div className="text-sm">
+              <span className="font-bold text-[#00BF00]">{nearbyCount}件</span>
+              <span className="text-gray-500"> の案件</span>
+              <span className="text-xs text-gray-400 ml-2">
+                {selectedRadius > 0 ? `${selectedRadius}km以内` : '全エリア'}
+                {selectedRating > 0 && ` / ★${selectedRating}以上`}
+              </span>
+            </div>
+
+            {/* 距離フィルター */}
+            <div>
+              <p className="text-xs text-gray-500 mb-1">📍 距離</p>
+              <div className="flex gap-1 flex-wrap">
+                {RADIUS_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    onClick={() => setSelectedRadius(option.value)}
+                    className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${
+                      selectedRadius === option.value
+                        ? 'bg-[#00BF00] text-white'
+                        : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 報酬評価フィルター */}
+            <div>
+              <p className="text-xs text-gray-500 mb-1">💰 報酬の魅力度</p>
+              <div className="flex gap-1 flex-wrap">
+                {PRICE_RATING_FILTER_OPTIONS.map((option) => {
+                  const count = option.value === 0
+                    ? totalCount
+                    : Object.entries(ratingCounts)
+                        .filter(([k]) => Number(k) >= option.value)
+                        .reduce((sum, [, v]) => sum + v, 0);
+                  return (
                     <button
                       key={option.value}
-                      onClick={() => setSelectedRadius(option.value)}
-                      className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
-                        selectedRadius === option.value
-                          ? 'bg-white text-blue-600'
-                          : 'bg-white/20 text-white hover:bg-white/30'
+                      onClick={() => setSelectedRating(option.value)}
+                      className={`px-2 py-1 rounded-full text-xs font-medium transition-all flex items-center gap-1 ${
+                        selectedRating === option.value
+                          ? 'bg-[#00BF00] text-white'
+                          : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                       }`}
                     >
-                      {option.label}
+                      <span>{option.emoji}</span>
+                      <span>{option.label}</span>
+                      <span className="opacity-60">({count})</span>
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
-
-              {/* 報酬評価フィルター */}
-              <div>
-                <p className="text-xs text-white/70 mb-2">💰 報酬の魅力度</p>
-                <div className="flex gap-1 flex-wrap">
-                  {PRICE_RATING_FILTER_OPTIONS.map((option) => {
-                    const count = option.value === 0
-                      ? totalCount
-                      : Object.entries(ratingCounts)
-                          .filter(([k]) => Number(k) >= option.value)
-                          .reduce((sum, [, v]) => sum + v, 0);
-                    return (
-                      <button
-                        key={option.value}
-                        onClick={() => setSelectedRating(option.value)}
-                        className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all flex items-center gap-1 ${
-                          selectedRating === option.value
-                            ? 'bg-white text-blue-600'
-                            : 'bg-white/20 text-white hover:bg-white/30'
-                        }`}
-                      >
-                        <span>{option.emoji}</span>
-                        <span>{option.label}</span>
-                        <span className="opacity-60">({count})</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* フィルターリセット */}
-              {(selectedRadius !== 5 || selectedRating > 0) && (
-                <button
-                  onClick={() => {
-                    setSelectedRadius(5);
-                    setSelectedRating(0);
-                  }}
-                  className="text-xs text-white/70 hover:text-white underline"
-                >
-                  フィルターをリセット
-                </button>
-              )}
             </div>
-          )}
+
+            {/* フィルターリセット */}
+            {(selectedRadius !== 5 || selectedRating > 0) && (
+              <button
+                onClick={() => {
+                  setSelectedRadius(5);
+                  setSelectedRating(0);
+                }}
+                className="text-xs text-gray-500 hover:text-gray-700 underline"
+              >
+                フィルターをリセット
+              </button>
+            )}
+          </div>
         </div>
       )}
 
       {/* Main Content */}
-      <main className="flex-1 relative">
+      <main className="flex-1 relative overflow-hidden h-full">
         {activeTab === 'map' && (
-          <>
+          <div className="w-full h-full">
             <TaskMap
               tasks={tasks}
               onTaskClick={handleTaskClick}
               loading={tasksLoading}
               userLocation={userLocation}
             />
-            {/* Re-center button */}
-            {userLocation && (
-              <button
-                onClick={() => {
-                  setIsLocating(true);
-                  navigator.geolocation.getCurrentPosition(
-                    (pos) => {
-                      setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-                      setIsLocating(false);
-                    },
-                    () => setIsLocating(false)
-                  );
-                }}
-                className="absolute bottom-24 right-4 w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center text-xl z-10"
-              >
-                {isLocating ? '⏳' : '📍'}
-              </button>
-            )}
-          </>
+          </div>
         )}
 
         {activeTab === 'tasks' && (
@@ -587,6 +740,47 @@ export function CrewApp() {
               </div>
             </div>
 
+            {/* Stripe Connect設定 */}
+            <div className={`rounded-xl p-4 shadow-sm border-2 ${
+              stripeAccountId
+                ? 'bg-emerald-50 border-emerald-200'
+                : 'bg-yellow-50 border-yellow-200'
+            }`}>
+              <div className="flex items-start gap-3">
+                <span className="text-2xl">
+                  {stripeAccountId ? '✅' : '⚠️'}
+                </span>
+                <div className="flex-1">
+                  <h3 className="font-bold text-gray-800 mb-1">
+                    {stripeAccountId ? '報酬受取設定 完了' : '報酬受取設定が必要です'}
+                  </h3>
+                  <p className="text-sm text-gray-600 mb-3">
+                    {stripeAccountId
+                      ? '案件に応募できます。報酬は銀行口座に振り込まれます。'
+                      : '案件に応募するには、報酬を受け取る銀行口座の設定が必要です。'}
+                  </p>
+                  {!stripeAccountId && (
+                    <button
+                      onClick={handleSetupStripe}
+                      disabled={isSettingUpStripe}
+                      className="w-full py-3 bg-[#00BF00] text-white font-bold rounded-lg hover:bg-[#00A000] disabled:opacity-50"
+                    >
+                      {isSettingUpStripe ? '処理中...' : '今すぐ設定する（3分で完了）'}
+                    </button>
+                  )}
+                  {stripeAccountId && (
+                    <button
+                      onClick={handleSetupStripe}
+                      disabled={isSettingUpStripe}
+                      className="w-full py-2 bg-emerald-100 text-emerald-700 font-medium rounded-lg hover:bg-emerald-200"
+                    >
+                      設定を確認・更新
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
             <div className="bg-white rounded-xl p-4 shadow-sm">
               <h3 className="font-medium text-gray-800 mb-3">設定</h3>
               <div className="space-y-2">
@@ -646,6 +840,7 @@ export function CrewApp() {
         onApply={handleApply}
         currentUserId={profile?.userId}
         userRole="crew"
+        stripeAccountId={stripeAccountId}
         onStartWork={handleStartWork}
       />
 

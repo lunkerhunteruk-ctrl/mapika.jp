@@ -40,7 +40,7 @@ export function TaskMap({ tasks = [], onTaskClick, properties = [], onPropertyCl
       {/* Loading Overlay */}
       {loading && (
         <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-[1001]">
-          <div className="animate-spin rounded-full h-10 w-10 border-4 border-blue-500 border-t-transparent" />
+          <div className="animate-spin rounded-full h-10 w-10 border-4 border-[#00BF00] border-t-transparent" />
         </div>
       )}
     </div>

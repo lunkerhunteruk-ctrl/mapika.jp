@@ -48,7 +48,8 @@ export function login(): void {
 export function logout(): void {
   if (liff.isLoggedIn()) {
     liff.logout();
-    window.location.reload();
+    // リロードの代わりにトップページへリダイレクト
+    window.location.href = window.location.origin + window.location.pathname;
   }
 }
 

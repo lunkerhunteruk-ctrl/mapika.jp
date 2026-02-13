@@ -2830,6 +2830,24 @@ export function UnifiedApp() {
                   </button>
                 )}
 
+                {/* 地図で位置を確認ボタン */}
+                <div className="flex justify-center mt-3">
+                  <button
+                    onClick={() => {
+                      // 物件詳細を閉じる
+                      setSelectedProperty(null);
+                      // 物件マップビューに切り替え
+                      setHostViewMode('properties');
+                      // 物件の位置にマップを移動
+                      setUserLocation({ lat: selectedProperty.geo.lat, lng: selectedProperty.geo.lng });
+                    }}
+                    className="w-12 h-12 rounded-full bg-white border-2 border-emerald-500 flex items-center justify-center text-emerald-600 hover:bg-emerald-50 transition-all shadow-md hover:shadow-lg active:scale-95"
+                    title="地図で位置を確認"
+                  >
+                    <StatusIcon type="location" className="w-6 h-6" />
+                  </button>
+                </div>
+
                 {/* クルーを探す / 清掃待ちの場合は専用カード */}
                 {selectedProperty.status !== 'recruiting_crew' &&
                  selectedProperty.status !== 'cleaning_in_progress' &&

@@ -2625,12 +2625,31 @@ export function UnifiedApp() {
             {/* Header */}
             <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
               <h2 className="font-bold text-gray-800 text-lg">物件詳細</h2>
-              <button
-                onClick={() => setSelectedProperty(null)}
-                className="w-10 h-10 flex items-center justify-center bg-gray-100 hover:bg-gray-200 rounded-full text-gray-600 text-xl"
-              >
-                ×
-              </button>
+              <div className="flex items-center gap-2">
+                {/* 地図で位置を確認ボタン */}
+                <button
+                  onClick={() => {
+                    // 物件詳細を閉じる
+                    setSelectedProperty(null);
+                    // マップタブに切り替え
+                    setActiveTab('map');
+                    // 物件マップビューに切り替え
+                    setHostViewMode('properties');
+                    // 物件の位置にマップを移動
+                    setUserLocation({ lat: selectedProperty.geo.lat, lng: selectedProperty.geo.lng });
+                  }}
+                  className="w-10 h-10 flex items-center justify-center bg-emerald-50 hover:bg-emerald-100 rounded-full text-emerald-600 transition-all"
+                  title="地図で位置を確認"
+                >
+                  <StatusIcon type="location" className="w-5 h-5" />
+                </button>
+                <button
+                  onClick={() => setSelectedProperty(null)}
+                  className="w-10 h-10 flex items-center justify-center bg-gray-100 hover:bg-gray-200 rounded-full text-gray-600 text-xl"
+                >
+                  ×
+                </button>
+              </div>
             </div>
 
             {/* Content */}
@@ -2829,24 +2848,6 @@ export function UnifiedApp() {
                     </p>
                   </button>
                 )}
-
-                {/* 地図で位置を確認ボタン */}
-                <div className="flex justify-center mt-3">
-                  <button
-                    onClick={() => {
-                      // 物件詳細を閉じる
-                      setSelectedProperty(null);
-                      // 物件マップビューに切り替え
-                      setHostViewMode('properties');
-                      // 物件の位置にマップを移動
-                      setUserLocation({ lat: selectedProperty.geo.lat, lng: selectedProperty.geo.lng });
-                    }}
-                    className="w-12 h-12 rounded-full bg-white border-2 border-emerald-500 flex items-center justify-center text-emerald-600 hover:bg-emerald-50 transition-all shadow-md hover:shadow-lg active:scale-95"
-                    title="地図で位置を確認"
-                  >
-                    <StatusIcon type="location" className="w-6 h-6" />
-                  </button>
-                </div>
 
                 {/* クルーを探す / 清掃待ちの場合は専用カード */}
                 {selectedProperty.status !== 'recruiting_crew' &&

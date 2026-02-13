@@ -2,7 +2,6 @@ import { useState, useCallback, useEffect, useMemo } from 'react';
 import { TaskMap } from '@/components/map';
 import { TaskDetailDrawer } from '@/components/TaskDetailDrawer';
 import { TaskWorkflow } from '@/components/crew/TaskWorkflow';
-import { RoleSelector } from '@/components/RoleSelector';
 import {
   PriceRatingBadge,
   PRICE_RATING_FILTER_OPTIONS,
@@ -11,8 +10,19 @@ import {
   type PriceRatingLevel,
 } from '@/components/crew/PriceRating';
 import { PropertyStatusDemo } from '@/components/host/PropertyStatusCard';
-import { PriceAnalyzer } from '@/components/host/PriceAnalyzer';
 import { liff } from '@/lib/liff';
+import { db, auth } from '@/lib/firebase';
+import {
+  collection,
+  doc,
+  setDoc,
+  deleteDoc,
+  onSnapshot,
+  getDocs,
+  serverTimestamp,
+} from 'firebase/firestore';
+import { signInWithCustomToken } from 'firebase/auth';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 import type { TaskForMap } from '@/types';
 import type { CleaningReport } from '@/components/crew/CleaningReportForm';
 
@@ -227,7 +237,7 @@ const OKINAWA_CENTER = { lat: 26.2124, lng: 127.6809 };
 const ONNA_VILLAGE = { lat: 26.455, lng: 127.805 };
 
 // ホスト用のモック物件データ
-type PropertyStatus = 'cleaning_waiting' | 'cleaning_in_progress' | 'cleaning_done' | 'vacant' | 'fully_booked' | 'partially_booked' | 'guest_staying';
+type PropertyStatus = 'cleaning_waiting' | 'cleaning_in_progress' | 'cleaning_done' | 'vacant' | 'fully_booked' | 'partially_booked' | 'guest_staying' | 'recruiting_crew';
 
 interface MockProperty {
   id: string;
@@ -251,95 +261,136 @@ interface MockProperty {
   description?: string;
 }
 
-// localStorageから物件を読み込む
-function loadPropertiesFromStorage(): MockProperty[] {
+// Firestoreコレクション名
+const PROPERTIES_COLLECTION = 'registeredProperties';
+const PUBLISHED_TASKS_COLLECTION = 'publishedTasks';
+
+// Firestoreに物件を保存
+async function savePropertyToFirestore(property: MockProperty): Promise<boolean> {
   try {
-    const saved = localStorage.getItem('mapika_properties');
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      // INITIAL_MOCK_PROPERTIESと保存された物件をマージ
-      const savedIds = new Set(parsed.map((p: MockProperty) => p.id));
-      const initialNotSaved = INITIAL_MOCK_PROPERTIES.filter(p => !savedIds.has(p.id));
-      return [...initialNotSaved, ...parsed];
-    }
+    const docRef = doc(db, PROPERTIES_COLLECTION, property.id);
+    await setDoc(docRef, {
+      ...property,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    console.log('[Firestore] Saved property:', property.id);
+    return true;
   } catch (e) {
-    console.error('[Storage] Failed to load properties:', e);
+    console.error('[Firestore] Failed to save property:', e);
   }
+  return false;
+}
+
+// Firestoreで物件のステータスを更新
+async function updatePropertyStatusInFirestore(propertyId: string, status: PropertyStatus): Promise<boolean> {
+  try {
+    const docRef = doc(db, PROPERTIES_COLLECTION, propertyId);
+    await setDoc(docRef, {
+      status: status,
+      updatedAt: serverTimestamp(),
+    }, { merge: true });
+    console.log('[Firestore] Updated property status:', propertyId, status);
+    return true;
+  } catch (e) {
+    console.error('[Firestore] Failed to update property status:', e);
+  }
+  return false;
+}
+
+// Firestoreに公開タスクを保存
+async function savePublishedTaskToFirestore(task: TaskForMap): Promise<boolean> {
+  try {
+    const docRef = doc(db, PUBLISHED_TASKS_COLLECTION, task.id);
+    await setDoc(docRef, {
+      ...task,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    console.log('[Firestore] Saved published task:', task.id);
+    return true;
+  } catch (e) {
+    console.error('[Firestore] Failed to save published task:', e);
+  }
+  return false;
+}
+
+// Firestoreから物件を削除
+async function deletePropertiesFromFirestore(ids: string[]): Promise<boolean> {
+  try {
+    const deletePromises = ids.map(id => {
+      const docRef = doc(db, PROPERTIES_COLLECTION, id);
+      return deleteDoc(docRef);
+    });
+    await Promise.all(deletePromises);
+    console.log('[Firestore] Deleted properties:', ids);
+    return true;
+  } catch (e) {
+    console.error('[Firestore] Failed to delete properties:', e);
+  }
+  return false;
+}
+
+// 初期表示用（同期的にINITIAL_MOCK_PROPERTIESを返す）
+function getInitialProperties(): MockProperty[] {
   return INITIAL_MOCK_PROPERTIES;
 }
 
-// localStorageに物件を保存する
-function savePropertiesToStorage(properties: MockProperty[]) {
-  try {
-    // 初期物件以外を保存
-    const initialIds = new Set(INITIAL_MOCK_PROPERTIES.map(p => p.id));
-    const toSave = properties.filter(p => !initialIds.has(p.id));
-    localStorage.setItem('mapika_properties', JSON.stringify(toSave));
-  } catch (e) {
-    console.error('[Storage] Failed to save properties:', e);
-  }
-}
+// ブランドカラー
+const BRAND_GREEN = '#00BF00';
+const _BRAND_GREEN_LIGHT = '#E8F9E8'; // 将来使用予定
+const _BRAND_GREEN_DARK = '#00A000'; // 将来使用予定
+void _BRAND_GREEN_LIGHT; void _BRAND_GREEN_DARK; // TSエラー回避
 
-const PROPERTY_STATUS_CONFIG: Record<PropertyStatus, { label: string; color: string; bgColor: string; borderColor: string; icon: string; animate?: boolean }> = {
-  cleaning_waiting: { label: '清掃待ち', color: 'text-orange-700', bgColor: 'bg-orange-50', borderColor: 'border-orange-300', icon: '⏳' },
-  cleaning_in_progress: { label: '清掃中', color: 'text-blue-700', bgColor: 'bg-blue-50', borderColor: 'border-blue-300', icon: '🧹', animate: true },
-  cleaning_done: { label: '清掃完了', color: 'text-green-700', bgColor: 'bg-green-50', borderColor: 'border-green-300', icon: '✅' },
-  vacant: { label: '空室', color: 'text-gray-700', bgColor: 'bg-gray-50', borderColor: 'border-gray-300', icon: '🏠' },
-  fully_booked: { label: '予約満室', color: 'text-purple-700', bgColor: 'bg-purple-50', borderColor: 'border-purple-300', icon: '📅' },
-  partially_booked: { label: '一部空室', color: 'text-indigo-700', bgColor: 'bg-indigo-50', borderColor: 'border-indigo-300', icon: '📆' },
-  guest_staying: { label: 'ゲスト滞在中', color: 'text-pink-700', bgColor: 'bg-pink-50', borderColor: 'border-pink-300', icon: '🛏️' },
+const PROPERTY_STATUS_CONFIG: Record<PropertyStatus, { label: string; color: string; bgColor: string; borderColor: string; iconType: 'clock' | 'sparkle' | 'check' | 'home' | 'calendar' | 'calendarCheck' | 'bed' | 'search'; animate?: boolean }> = {
+  cleaning_waiting: { label: '清掃待ち', color: 'text-amber-600', bgColor: 'bg-amber-50', borderColor: 'border-amber-200', iconType: 'clock' },
+  cleaning_in_progress: { label: '清掃中', color: 'text-sky-600', bgColor: 'bg-sky-50', borderColor: 'border-sky-200', iconType: 'sparkle', animate: true },
+  cleaning_done: { label: '清掃完了', color: 'text-emerald-600', bgColor: 'bg-emerald-50', borderColor: 'border-emerald-200', iconType: 'check' },
+  vacant: { label: '空室', color: 'text-gray-500', bgColor: 'bg-gray-50', borderColor: 'border-gray-200', iconType: 'home' },
+  fully_booked: { label: '予約満室', color: 'text-violet-600', bgColor: 'bg-violet-50', borderColor: 'border-violet-200', iconType: 'calendar' },
+  partially_booked: { label: '一部空室', color: 'text-indigo-600', bgColor: 'bg-indigo-50', borderColor: 'border-indigo-200', iconType: 'calendarCheck' },
+  guest_staying: { label: 'ゲスト滞在中', color: 'text-rose-600', bgColor: 'bg-rose-50', borderColor: 'border-rose-200', iconType: 'bed' },
+  recruiting_crew: { label: 'クルー募集中', color: 'text-emerald-600', bgColor: 'bg-emerald-50', borderColor: 'border-emerald-200', iconType: 'search', animate: true },
 };
 
-const INITIAL_MOCK_PROPERTIES: MockProperty[] = [
-  {
-    id: 'prop-1',
-    name: 'カフーステイ冨着',
-    status: 'cleaning_in_progress',
-    cleaningCrew: '佐藤花子',
-    address: '恩納村冨着志利福地原246-1',
-    geo: { lat: 26.457642, lng: 127.811562 }, // geocoding.jp取得
-    rooms: 2,
-    bathrooms: 1,
-    maxGuests: 6,
-    sqm: 75,
-    airbnbUrl: '',
-    cleaningFee: 8000,
-    photoUrl: 'https://picsum.photos/seed/prop1/800/600',
-    description: 'カフーリゾート近くのコンドミニアム。オーシャンビューが美しい人気物件です。',
-  },
-  {
-    id: 'prop-2',
-    name: 'コーラルヴィラ前兼久',
-    status: 'guest_staying',
-    nextCheckout: '明日 10:00',
-    address: '恩納村字前兼久523-11',
-    geo: { lat: 26.450106, lng: 127.805234 }, // geocoding.jp取得
-    rooms: 1,
-    bathrooms: 1,
-    maxGuests: 4,
-    sqm: 45,
-    airbnbUrl: '',
-    cleaningFee: 6000,
-    photoUrl: 'https://picsum.photos/seed/prop2/800/600',
-    description: 'ムーンビーチまで徒歩5分。高台からの絶景が自慢のコンドミニアム。',
-  },
-  {
-    id: 'prop-3',
-    name: '万座オーシャンテラス',
-    status: 'cleaning_waiting',
-    nextCheckin: '15:00',
-    address: '恩納村字瀬良垣2260',
-    geo: { lat: 26.508983, lng: 127.858847 }, // geocoding.jp取得
-    rooms: 3,
-    bathrooms: 2,
-    maxGuests: 8,
-    sqm: 120,
-    airbnbUrl: '',
-    cleaningFee: 12000,
-    photoUrl: 'https://picsum.photos/seed/prop3/800/600',
-    description: '万座毛を望む絶景ロケーション。大人数でのステイに最適な広々空間。',
-  },
-];
+// SVGアイコンコンポーネント
+const StatusIcon = ({ type, className = "w-4 h-4", style }: { type: string; className?: string; style?: React.CSSProperties }) => {
+  const icons: Record<string, JSX.Element> = {
+    clock: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="12" cy="12" r="10"/><polyline points="12,6 12,12 16,14"/></svg>,
+    sparkle: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707"/><circle cx="12" cy="12" r="4"/></svg>,
+    check: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>,
+    home: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>,
+    calendar: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>,
+    calendarCheck: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="M9 16l2 2 4-4"/></svg>,
+    bed: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M3 7v11m0-4h18m0 4V8a1 1 0 00-1-1H8v5"/><circle cx="7" cy="11" r="2"/></svg>,
+    search: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>,
+    location: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/><path d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/></svg>,
+    user: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>,
+    plus: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>,
+    map: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>,
+    list: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>,
+    chat: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>,
+    refresh: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>,
+    trash: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>,
+    x: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>,
+    chevronRight: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><polyline points="9 18 15 12 9 6"/></svg>,
+    building: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="9" y1="6" x2="9" y2="6.01"/><line x1="15" y1="6" x2="15" y2="6.01"/><line x1="9" y1="10" x2="9" y2="10.01"/><line x1="15" y1="10" x2="15" y2="10.01"/><line x1="9" y1="14" x2="9" y2="14.01"/><line x1="15" y1="14" x2="15" y2="14.01"/><line x1="9" y1="18" x2="15" y2="18"/></svg>,
+    bath: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M4 12h16a1 1 0 011 1v3a4 4 0 01-4 4H7a4 4 0 01-4-4v-3a1 1 0 011-1zM6 12V5a2 2 0 012-2h3v2.25"/><circle cx="12" cy="5" r="1"/></svg>,
+    users: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>,
+    maximize: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>,
+    chart: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>,
+    alert: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>,
+    filter: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>,
+    coin: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="12" cy="12" r="10"/><path d="M12 6v12M8 10h8M8 14h8"/></svg>,
+    emergency: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>,
+    target: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>,
+    loader: <svg className={`${className} animate-spin`} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="12" cy="12" r="10" strokeDasharray="60" strokeDashoffset="20"/></svg>,
+  };
+  return icons[type] || null;
+};
+
+// モックデータは非表示（本番環境）
+const INITIAL_MOCK_PROPERTIES: MockProperty[] = [];
 
 // デモモード判定
 const isDemo = () => {
@@ -391,53 +442,55 @@ function extractAirbnbId(url: string): string | null {
   return match ? match[1] : null;
 }
 
-// 文字列から安定したハッシュ値を生成（長いIDでも問題なし）
-function simpleHash(str: string): number {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash; // Convert to 32bit integer
-  }
-  return Math.abs(hash);
-}
-
-// Airbnb物件情報をフェッチ（デモ用シミュレーション）
+// Airbnb物件情報をフェッチ（実際のOGP情報を取得 + Google Places で詳細住所取得）
 async function fetchAirbnbProperty(url: string): Promise<AirbnbPropertyData | null> {
   const listingId = extractAirbnbId(url);
   if (!listingId) return null;
 
-  // 実際にはAirbnbの非公開APIやスクレイピングが必要
-  // ここではデモ用にシミュレーション
-  await new Promise(resolve => setTimeout(resolve, 1500)); // APIコール風の遅延
+  try {
+    // PHPプロキシ経由でAirbnbのOGP情報を取得（Google Places連携あり）
+    const apiUrl = `https://mapika.jp/api/airbnb-proxy.php?url=${encodeURIComponent(url)}`;
+    const response = await fetch(apiUrl);
+    const data = await response.json();
 
-  // デモ用: IDのハッシュ値に基づいてデータを生成（長いIDでも安定）
-  const seed = simpleHash(listingId);
-  const rooms = (seed % 4) + 1; // 1-4部屋
-  const bathrooms = Math.max(1, Math.floor(rooms / 2) + ((seed >> 4) % 2));
-  const maxGuests = rooms * 2 + ((seed >> 8) % 3);
-  const sqm = 30 + rooms * 20 + ((seed >> 12) % 30);
+    if (data.error) {
+      console.error('[Airbnb] API error:', data.error);
+      return null;
+    }
 
-  // 恩納村を最優先で表示（民泊が多いエリア）
-  const areaNames = ['恩納村', '恩納村', '恩納村', '北谷町', '読谷村'];
-  const areaIndex = seed % areaNames.length;
-  const addressNum = ((seed >> 16) % 900) + 100;
+    // OGP情報から物件データを構築
+    // propertyName（【】で囲まれた名前）があればそれを優先、なければ説明文を使用
+    const name = data.propertyName || data.description || data.name || '物件名を取得できませんでした';
+    const rooms = data.rooms || 1;
+    const bathrooms = data.bathrooms || 1;
+    const beds = data.beds || rooms;
+    const maxGuests = data.guests || beds * 2;
+    const sqm = 30 + rooms * 20;
 
-  // サンプル物件写真（picsum.photos を使用）
-  const photoUrl = `https://picsum.photos/seed/${listingId.slice(-8)}/800/600`;
+    // Airbnbの場所情報を使用
+    const location = data.location || '';
+    const address = location || '住所を入力してください';
 
-  return {
-    name: `${areaNames[areaIndex]}のリゾートステイ`,
-    address: `沖縄県国頭郡${areaNames[areaIndex]}字冨着${addressNum}`,
-    rooms,
-    bathrooms,
-    maxGuests,
-    sqm,
-    photos: [photoUrl],
-    photoUrl,
-    amenities: ['WiFi', 'エアコン', 'キッチン', '洗濯機', 'バルコニー', 'オーシャンビュー'],
-    description: `${areaNames[areaIndex]}の素敵なリゾート宿泊施設。${maxGuests}名様まで宿泊可能。海まで徒歩圏内です。`,
-  };
+    // 写真URL（HTMLエンティティをデコード）
+    let photoUrl = data.image || `https://picsum.photos/seed/${listingId.slice(-8)}/800/600`;
+    photoUrl = photoUrl.replace(/&amp;/g, '&');
+
+    return {
+      name,
+      address,
+      rooms,
+      bathrooms,
+      maxGuests,
+      sqm,
+      photos: [photoUrl],
+      photoUrl,
+      amenities: ['WiFi', 'エアコン', 'キッチン', '洗濯機'],
+      description: data.description || '',
+    };
+  } catch (error) {
+    console.error('[Airbnb] Fetch error:', error);
+    return null;
+  }
 }
 
 interface UserProfile {
@@ -477,7 +530,6 @@ export function UnifiedApp() {
     const saved = localStorage.getItem('mapika_user_role');
     return (saved as UserRole) || null;
   });
-  const [showRoleSelector, setShowRoleSelector] = useState(false);
 
   // UI状態
   const [activeTab, setActiveTab] = useState<TabType>('map');
@@ -493,11 +545,10 @@ export function UnifiedApp() {
   const [isLocating, setIsLocating] = useState(false);
 
   // Host用
-  const [showPriceAnalyzer, setShowPriceAnalyzer] = useState(false);
   const [showStatusDemo, setShowStatusDemo] = useState(false);
   const [selectedProperty, setSelectedProperty] = useState<MockProperty | null>(null);
-  const [hostViewMode, setHostViewMode] = useState<HostViewMode>('map');
-  const [properties, setProperties] = useState<MockProperty[]>(() => loadPropertiesFromStorage());
+  const [hostViewMode, setHostViewMode] = useState<HostViewMode>('properties');
+  const [properties, setProperties] = useState<MockProperty[]>(getInitialProperties());
   const [isDeleteMode, setIsDeleteMode] = useState(false);
   const [selectedForDelete, setSelectedForDelete] = useState<Set<string>>(new Set());
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -514,17 +565,92 @@ export function UnifiedApp() {
   const [fetchedPropertyData, setFetchedPropertyData] = useState<AirbnbPropertyData | null>(null);
   const [cleaningEstimate, setCleaningEstimate] = useState<{ min: number; max: number; recommended: number } | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [showAirbnbUrlInput, setShowAirbnbUrlInput] = useState(false);
+  const [detailedAddress, setDetailedAddress] = useState('');
+  const [isGeocodingAddress, setIsGeocodingAddress] = useState(false);
+  const [isSearchingCrew, setIsSearchingCrew] = useState(false);
+  const [showPublishedModal, setShowPublishedModal] = useState(false);
+  const [publishedTasks, setPublishedTasks] = useState<TaskForMap[]>([]);
+  const [isLoadingProperties, setIsLoadingProperties] = useState(true);
+  const [, setLastRefreshed] = useState<Date | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // LIFF初期化
+  // Firebase Authヘルパー - LIFF認証後にカスタムトークンでサインイン
+  const signInWithLiffProfile = useCallback(async (userProfile: UserProfile) => {
+    try {
+      console.log('[Firebase Auth] Creating custom token for LIFF user:', userProfile.userId);
+
+      const functions = getFunctions(undefined, 'asia-northeast1');
+      const createFirebaseToken = httpsCallable(functions, 'createFirebaseToken');
+
+      const result = await createFirebaseToken({
+        liffUserId: userProfile.userId,
+        displayName: userProfile.displayName,
+        pictureUrl: userProfile.pictureUrl,
+      });
+
+      const token = (result.data as { token: string }).token;
+
+      console.log('[Firebase Auth] Custom token received, signing in...');
+      await signInWithCustomToken(auth, token);
+      console.log('[Firebase Auth] Successfully signed in!');
+    } catch (error) {
+      console.error('[Firebase Auth] Failed to sign in:', error);
+      // エラーが発生してもLIFFログインは継続させる
+    }
+  }, []);
+
+  // 手動で物件データを再読み込み
+  const handleRefreshProperties = useCallback(async () => {
+    setIsRefreshing(true);
+    console.log('[Firestore] Manual refresh started...');
+
+    try {
+      // 物件データを再取得
+      const propertiesSnapshot = await getDocs(collection(db, PROPERTIES_COLLECTION));
+      const firestoreProperties: MockProperty[] = propertiesSnapshot.docs.map(doc => ({
+        ...doc.data(),
+        id: doc.id,
+      })) as MockProperty[];
+
+      const firestoreIds = new Set(firestoreProperties.map(p => p.id));
+      const initialNotInFirestore = INITIAL_MOCK_PROPERTIES.filter(p => !firestoreIds.has(p.id));
+      setProperties([...initialNotInFirestore, ...firestoreProperties]);
+
+      // 公開タスクも再取得
+      const tasksSnapshot = await getDocs(collection(db, PUBLISHED_TASKS_COLLECTION));
+      const firestoreTasks: TaskForMap[] = tasksSnapshot.docs.map(doc => ({
+        ...doc.data(),
+        id: doc.id,
+      })) as TaskForMap[];
+      setPublishedTasks(firestoreTasks);
+
+      setLastRefreshed(new Date());
+      console.log('[Firestore] Manual refresh completed:', firestoreProperties.length, 'properties,', firestoreTasks.length, 'tasks');
+    } catch (error) {
+      console.error('[Firestore] Manual refresh error:', error);
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, []);
+
+  // LIFF初期化（バックグラウンドで実行、UIはブロックしない）
   useEffect(() => {
-    async function init() {
+    // 即座にUIを表示（認証はバックグラウンドで実行）
+    setIsLiffReady(true);
+
+    let retryCount = 0;
+    const maxRetries = 5;
+    let retryTimeout: NodeJS.Timeout | null = null;
+    let isComponentMounted = true;
+
+    async function initLiff(): Promise<boolean> {
       // デモモードの場合はLIFFログインをスキップ
       const params = new URLSearchParams(window.location.search);
       const isDemoMode = params.get('demo') === '1' || params.get('demo') === 'true';
       if (isDemoMode) {
         console.log('[LIFF] Demo mode - skipping login');
-        setIsLiffReady(true);
-        return;
+        return true;
       }
 
       // LIFF認証後のリダイレクトかどうかをチェック
@@ -533,6 +659,7 @@ export function UnifiedApp() {
                            params.has('access_token');
 
       console.log('[LIFF] Has LIFF auth params:', hasLiffState);
+      console.log('[LIFF] Attempt:', retryCount + 1, '/', maxRetries);
 
       try {
         // URLからロールを判定してLIFF IDを選択
@@ -569,6 +696,7 @@ export function UnifiedApp() {
         console.log('[LIFF] OS:', os);
         console.log('[LIFF] Context:', context);
 
+        if (!isComponentMounted) return false;
         setIsInLineApp(inClient);
 
         // LIFF認証パラメータがURLにある場合、クリーンなURLに置換
@@ -580,15 +708,21 @@ export function UnifiedApp() {
         // ログイン済みの場合、プロフィール取得
         if (loggedIn) {
           console.log('[LIFF] User is logged in, getting profile...');
+          if (!isComponentMounted) return false;
           setIsUserLoggedIn(true);
           try {
             const userProfile = await liff.getProfile();
-            setProfile({
+            if (!isComponentMounted) return false;
+            const profileData = {
               userId: userProfile.userId,
               displayName: userProfile.displayName,
               pictureUrl: userProfile.pictureUrl,
-            });
+            };
+            setProfile(profileData);
             console.log('[LIFF] Profile loaded:', userProfile.displayName);
+
+            // Firebase Auth にサインイン
+            await signInWithLiffProfile(profileData);
 
             // URLからロールを自動設定
             if (urlRole && !localStorage.getItem('mapika_user_role')) {
@@ -598,22 +732,16 @@ export function UnifiedApp() {
             }
           } catch (profileError) {
             console.error('[LIFF] Failed to get profile:', profileError);
+            // プロフィール取得失敗でもログイン自体は成功
           }
-          setIsLiffReady(true);
+          if (!isComponentMounted) return false;
+          return true; // 成功
         } else {
-          // 未ログインの場合は自動でLINEログインにリダイレクト
-          console.log('[LIFF] User NOT logged in');
-          console.log('[LIFF] Initiating auto-login redirect...');
-          console.log('[LIFF] Redirect URL:', cleanRedirectUrl);
-
-          // LIFFクライアント内の場合は即座にログイン可能
-          if (inClient) {
-            console.log('[LIFF] In LINE client - login should be automatic');
-          }
-
-          liff.login({ redirectUri: cleanRedirectUrl });
-          // リダイレクトするのでここで終了（setIsLiffReadyは呼ばない）
-          return;
+          // 未ログイン状態 - 自動リダイレクトはせず、地図を表示
+          // ユーザーがログインボタンを押したときにログインする
+          console.log('[LIFF] User NOT logged in - showing map without login');
+          console.log('[LIFF] User can login manually via button');
+          return true; // LIFF初期化自体は成功
         }
       } catch (error) {
         console.error('[LIFF] Init error:', error);
@@ -622,22 +750,271 @@ export function UnifiedApp() {
           console.error('[LIFF] Error message:', error.message);
           console.error('[LIFF] Error stack:', error.stack);
         }
-        // LIFF初期化エラーの場合、デモモードとして続行
-        console.log('[LIFF] Falling back to demo mode due to error');
-        setIsLiffReady(true);
+        return false; // 失敗
       }
     }
-    init();
+
+    async function initWithRetry() {
+      const success = await initLiff();
+
+      if (!success && isComponentMounted && retryCount < maxRetries) {
+        retryCount++;
+        // 指数バックオフ: 1秒, 2秒, 4秒, 8秒, 16秒
+        const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 16000);
+        console.log(`[LIFF] Retrying in ${delay}ms (attempt ${retryCount}/${maxRetries})...`);
+
+        retryTimeout = setTimeout(() => {
+          if (isComponentMounted) {
+            initWithRetry();
+          }
+        }, delay);
+      } else if (!success && retryCount >= maxRetries) {
+        // 最大リトライ回数に達した場合（UIは既に表示済み）
+        console.log('[LIFF] Max retries reached. Continuing without login.');
+      }
+    }
+
+    initWithRetry();
+
+    // クリーンアップ
+    return () => {
+      isComponentMounted = false;
+      if (retryTimeout) {
+        clearTimeout(retryTimeout);
+      }
+    };
   }, []);
+
+  // バックグラウンドで定期的に認証状態をチェック（未ログイン時のみ）
+  useEffect(() => {
+    // ログイン済みの場合はスキップ
+    if (isUserLoggedIn && profile) return;
+
+    let checkInterval: NodeJS.Timeout | null = null;
+    let isComponentMounted = true;
+
+    const checkAuthStatus = async () => {
+      try {
+        // liff.isLoggedIn()は軽量なチェック
+        if (typeof liff !== 'undefined' && liff.isLoggedIn && liff.isLoggedIn()) {
+          console.log('[LIFF] Background check: User logged in!');
+          if (!isComponentMounted) return;
+          setIsUserLoggedIn(true);
+
+          try {
+            const userProfile = await liff.getProfile();
+            if (!isComponentMounted) return;
+            const profileData = {
+              userId: userProfile.userId,
+              displayName: userProfile.displayName,
+              pictureUrl: userProfile.pictureUrl,
+            };
+            setProfile(profileData);
+            console.log('[LIFF] Background: Profile loaded:', userProfile.displayName);
+
+            // Firebase Auth にサインイン
+            await signInWithLiffProfile(profileData);
+
+            // URLからロールを自動設定
+            const urlRole = detectRoleFromUrl();
+            if (urlRole && !localStorage.getItem('mapika_user_role')) {
+              localStorage.setItem('mapika_user_role', urlRole);
+              setUserRole(urlRole);
+            }
+          } catch (e) {
+            console.error('[LIFF] Background: Profile fetch failed:', e);
+          }
+
+          // ログインできたらインターバルをクリア
+          if (checkInterval) {
+            clearInterval(checkInterval);
+            checkInterval = null;
+          }
+        }
+      } catch (e) {
+        // エラーは無視（バックグラウンドチェックなので）
+      }
+    };
+
+    // 即座に最初のチェックを実行
+    checkAuthStatus();
+
+    // 2秒ごとにチェック（より頻繁に）
+    checkInterval = setInterval(checkAuthStatus, 2000);
+
+    return () => {
+      isComponentMounted = false;
+      if (checkInterval) {
+        clearInterval(checkInterval);
+      }
+    };
+  }, [isUserLoggedIn, profile]);
 
   // デモモードフラグ
   const [demoMode] = useState(isDemo);
 
+  // Firestoreからリアルタイムで物件データを読み込む（リトライ付き）
+  useEffect(() => {
+    let unsubscribe: (() => void) | null = null;
+    let retryTimeout: NodeJS.Timeout | null = null;
+    let retryCount = 0;
+    let isComponentMounted = true;
+
+    const setupListener = () => {
+      setIsLoadingProperties(true);
+      console.log('[Firestore] Loading properties... (attempt', retryCount + 1, ')');
+
+      try {
+        unsubscribe = onSnapshot(
+          collection(db, PROPERTIES_COLLECTION),
+          (snapshot) => {
+            if (!isComponentMounted) return;
+
+            const firestoreProperties: MockProperty[] = snapshot.docs.map(doc => ({
+              ...doc.data(),
+              id: doc.id,
+            })) as MockProperty[];
+
+            console.log('[Firestore] ✓ Properties loaded:', firestoreProperties.length);
+
+            // Firestoreの物件と初期物件をマージ
+            const firestoreIds = new Set(firestoreProperties.map(p => p.id));
+            const initialNotInFirestore = INITIAL_MOCK_PROPERTIES.filter(p => !firestoreIds.has(p.id));
+            setProperties([...initialNotInFirestore, ...firestoreProperties]);
+            setIsLoadingProperties(false);
+            setLastRefreshed(new Date());
+            retryCount = 0; // 成功したらリトライカウントをリセット
+          },
+          (error) => {
+            console.error('[Firestore] ✗ Snapshot error:', error);
+
+            if (!isComponentMounted) return;
+
+            // エラーが起きたら指数バックオフでリトライ
+            retryCount++;
+            const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 30000); // 最大30秒
+            console.log(`[Firestore] Retrying in ${delay}ms...`);
+
+            setIsLoadingProperties(false);
+
+            retryTimeout = setTimeout(() => {
+              if (isComponentMounted) {
+                // 前のリスナーをクリーンアップしてから再試行
+                if (unsubscribe) {
+                  unsubscribe();
+                  unsubscribe = null;
+                }
+                setupListener();
+              }
+            }, delay);
+          }
+        );
+      } catch (error) {
+        console.error('[Firestore] Setup error:', error);
+        if (!isComponentMounted) return;
+
+        // セットアップエラーの場合もリトライ
+        retryCount++;
+        const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 30000);
+        console.log(`[Firestore] Setup failed, retrying in ${delay}ms...`);
+
+        retryTimeout = setTimeout(() => {
+          if (isComponentMounted) {
+            setupListener();
+          }
+        }, delay);
+      }
+    };
+
+    // 初回読み込み開始
+    setupListener();
+
+    // クリーンアップ
+    return () => {
+      isComponentMounted = false;
+      if (unsubscribe) unsubscribe();
+      if (retryTimeout) clearTimeout(retryTimeout);
+    };
+  }, []);
+
+  // Firestoreからリアルタイムで公開タスクを読み込む（リトライ付き）
+  useEffect(() => {
+    let unsubscribe: (() => void) | null = null;
+    let retryTimeout: NodeJS.Timeout | null = null;
+    let retryCount = 0;
+    let isComponentMounted = true;
+
+    const setupListener = () => {
+      console.log('[Firestore] Loading published tasks... (attempt', retryCount + 1, ')');
+
+      try {
+        unsubscribe = onSnapshot(
+          collection(db, PUBLISHED_TASKS_COLLECTION),
+          (snapshot) => {
+            if (!isComponentMounted) return;
+
+            const firestoreTasks: TaskForMap[] = snapshot.docs.map(doc => ({
+              ...doc.data(),
+              id: doc.id,
+            })) as TaskForMap[];
+
+            console.log('[Firestore] ✓ Published tasks loaded:', firestoreTasks.length);
+            setPublishedTasks(firestoreTasks);
+            retryCount = 0; // 成功したらリトライカウントをリセット
+          },
+          (error) => {
+            console.error('[Firestore] ✗ Published tasks error:', error);
+
+            if (!isComponentMounted) return;
+
+            // エラーが起きたら指数バックオフでリトライ
+            retryCount++;
+            const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 30000);
+            console.log(`[Firestore] Retrying tasks in ${delay}ms...`);
+
+            retryTimeout = setTimeout(() => {
+              if (isComponentMounted) {
+                if (unsubscribe) {
+                  unsubscribe();
+                  unsubscribe = null;
+                }
+                setupListener();
+              }
+            }, delay);
+          }
+        );
+      } catch (error) {
+        console.error('[Firestore] Tasks setup error:', error);
+        if (!isComponentMounted) return;
+
+        retryCount++;
+        const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 30000);
+        console.log(`[Firestore] Tasks setup failed, retrying in ${delay}ms...`);
+
+        retryTimeout = setTimeout(() => {
+          if (isComponentMounted) {
+            setupListener();
+          }
+        }, delay);
+      }
+    };
+
+    // 初回読み込み開始
+    setupListener();
+
+    // クリーンアップ
+    return () => {
+      isComponentMounted = false;
+      if (unsubscribe) unsubscribe();
+      if (retryTimeout) clearTimeout(retryTimeout);
+    };
+  }, []);
+
   // 位置情報取得
   useEffect(() => {
     if (isLiffReady) {
-      // デモモード時は恩納村に固定
-      if (demoMode) {
+      // デモモード時またはホストは恩納村に固定
+      if (demoMode || userRole === 'host') {
         setUserLocation(ONNA_VILLAGE);
         setIsLocating(false);
         return;
@@ -660,11 +1037,11 @@ export function UnifiedApp() {
         { enableHighAccuracy: true, timeout: 10000 }
       );
     }
-  }, [isLiffReady, demoMode]);
+  }, [isLiffReady, demoMode, userRole]);
 
-  // タスクフィルタリング
-  const allTasks = MOCK_TASKS;
-  const { tasks, nearbyCount, totalCount } = useMemo(() => {
+  // タスクフィルタリング（MOCK_TASKSと公開されたタスクを結合）
+  const allTasks = useMemo(() => [...MOCK_TASKS, ...publishedTasks], [publishedTasks]);
+  const { tasks } = useMemo(() => {
     let filtered = allTasks;
 
     if (userLocation && selectedRadius > 0) {
@@ -702,16 +1079,16 @@ export function UnifiedApp() {
       } else {
         // 既にログイン済みの場合、プロフィールを再取得
         const userProfile = await liff.getProfile();
-        setProfile({
+        const profileData = {
           userId: userProfile.userId,
           displayName: userProfile.displayName,
           pictureUrl: userProfile.pictureUrl,
-        });
+        };
+        setProfile(profileData);
         setIsUserLoggedIn(true);
-        // 役割未設定なら選択画面を表示
-        if (!userRole) {
-          setShowRoleSelector(true);
-        }
+
+        // Firebase Auth にサインイン
+        await signInWithLiffProfile(profileData);
       }
     } catch (error) {
       console.error('[Login] Error:', error);
@@ -728,19 +1105,9 @@ export function UnifiedApp() {
     }
   }, []);
 
-  const handleRoleSelect = useCallback((role: 'crew' | 'host') => {
-    setUserRole(role);
-    localStorage.setItem('mapika_user_role', role);
-    setShowRoleSelector(false);
-  }, []);
-
   const handleApply = useCallback((taskId: string) => {
     if (!isUserLoggedIn) {
       handleLogin();
-      return;
-    }
-    if (!userRole) {
-      setShowRoleSelector(true);
       return;
     }
     console.log('[UnifiedApp] Apply to task:', taskId);
@@ -808,6 +1175,10 @@ export function UnifiedApp() {
         setFetchedPropertyData(data);
         const estimate = calculateCleaningEstimate(data);
         setCleaningEstimate(estimate);
+        // Google Placesから取得した住所を自動入力
+        if (data.address) {
+          setDetailedAddress(data.address);
+        }
       } else {
         setFetchError('URLから物件情報を取得できませんでした。正しいAirbnb URLを入力してください。');
       }
@@ -819,54 +1190,81 @@ export function UnifiedApp() {
     }
   }, [airbnbUrl]);
 
-  // 物件登録完了
-  const handleRegisterProperty = useCallback(() => {
-    if (!fetchedPropertyData || !cleaningEstimate) return;
+  // 物件登録完了（Google座標があればそれを使用、なければジオコーディング）
+  const handleRegisterProperty = useCallback(async () => {
+    if (!fetchedPropertyData || !cleaningEstimate || !detailedAddress.trim()) return;
 
-    // 新しい物件を作成
-    const newProperty: MockProperty = {
-      id: `prop-${Date.now()}`,
-      name: fetchedPropertyData.name,
-      status: 'vacant',
-      address: fetchedPropertyData.address,
-      geo: { lat: 26.455 + (Math.random() - 0.5) * 0.02, lng: 127.805 + (Math.random() - 0.5) * 0.02 }, // 恩納村周辺にランダム配置
-      rooms: fetchedPropertyData.rooms,
-      bathrooms: fetchedPropertyData.bathrooms,
-      maxGuests: fetchedPropertyData.maxGuests,
-      sqm: fetchedPropertyData.sqm,
-      airbnbUrl: airbnbUrl,
-      cleaningFee: cleaningEstimate.recommended,
-      description: fetchedPropertyData.description,
-      photoUrl: fetchedPropertyData.photoUrl, // メイン写真URL
-      photos: fetchedPropertyData.photos,
-    };
+    setIsGeocodingAddress(true);
 
-    // 物件リストに追加してlocalStorageに保存
-    setProperties(prev => {
-      const updated = [...prev, newProperty];
-      savePropertiesToStorage(updated);
-      return updated;
-    });
+    try {
+      let geo = { lat: 26.455, lng: 127.805 }; // デフォルト（恩納村）
 
-    console.log('[Property Register] Registered:', newProperty);
+      // 住所からジオコーディング
+      const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
+      if (apiKey) {
+        const response = await fetch(
+          `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(detailedAddress)}&key=${apiKey}&language=ja`
+        );
+        const geoData = await response.json();
 
-    // リセットして管理物件タブへ移動
-    setAirbnbUrl('');
-    setFetchedPropertyData(null);
-    setCleaningEstimate(null);
-    setFetchError(null);
-    setActiveTab('list');
-  }, [fetchedPropertyData, cleaningEstimate, airbnbUrl]);
+        if (geoData.status === 'OK' && geoData.results.length > 0) {
+          const location = geoData.results[0].geometry.location;
+          geo = { lat: location.lat, lng: location.lng };
+        } else {
+          console.warn('[Geocoding] Could not geocode address, using default location');
+        }
+      }
+
+      // 新しい物件を作成
+      const newProperty: MockProperty = {
+        id: `prop-${Date.now()}`,
+        name: fetchedPropertyData.name,
+        status: 'vacant',
+        address: detailedAddress, // 入力された詳細住所を使用
+        geo: geo,
+        rooms: fetchedPropertyData.rooms,
+        bathrooms: fetchedPropertyData.bathrooms,
+        maxGuests: fetchedPropertyData.maxGuests,
+        sqm: fetchedPropertyData.sqm,
+        airbnbUrl: airbnbUrl,
+        cleaningFee: cleaningEstimate.recommended,
+        description: fetchedPropertyData.description,
+        photoUrl: fetchedPropertyData.photoUrl,
+        photos: fetchedPropertyData.photos,
+      };
+
+      // 物件リストに追加してサーバーに保存
+      setProperties(prev => [...prev, newProperty]);
+      savePropertyToFirestore(newProperty);
+
+      console.log('[Property Register] Registered:', newProperty);
+
+      // リセットして管理物件タブへ移動
+      setAirbnbUrl('');
+      setFetchedPropertyData(null);
+      setCleaningEstimate(null);
+      setFetchError(null);
+      setDetailedAddress('');
+      setActiveTab('list');
+    } catch (error) {
+      console.error('[Geocoding] Error:', error);
+      alert('住所の処理中にエラーが発生しました。もう一度お試しください。');
+    } finally {
+      setIsGeocodingAddress(false);
+    }
+  }, [fetchedPropertyData, cleaningEstimate, airbnbUrl, detailedAddress]);
 
   // 物件削除
   const handleDeleteProperties = useCallback(() => {
     if (selectedForDelete.size === 0) return;
 
-    setProperties(prev => {
-      const updated = prev.filter(p => !selectedForDelete.has(p.id));
-      savePropertiesToStorage(updated);
-      return updated;
-    });
+    const idsToDelete = Array.from(selectedForDelete);
+
+    // サーバーから削除
+    deletePropertiesFromFirestore(idsToDelete);
+
+    // ローカルステートから削除
+    setProperties(prev => prev.filter(p => !selectedForDelete.has(p.id)));
 
     // リセット
     setSelectedForDelete(new Set());
@@ -896,11 +1294,8 @@ export function UnifiedApp() {
       (prop.cleaningFee || 0) > (max.cleaningFee || 0) ? prop : max
     , properties[0]);
 
-    // その物件の位置へマップを移動
+    // その物件の位置へマップを移動（詳細は開かない）
     setUserLocation({ lat: highestProperty.geo.lat, lng: highestProperty.geo.lng });
-
-    // 物件を選択状態にする
-    setSelectedProperty(highestProperty);
   }, []);
 
   // クイック場所選択（沖縄の主要エリア）
@@ -912,30 +1307,25 @@ export function UnifiedApp() {
     { name: '宜野湾', lat: 26.2816, lng: 127.7785 },
   ];
 
-  // ローディング
-  if (!isLiffReady) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-500 to-emerald-500">
-        <div className="text-center text-white">
-          <div className="animate-spin rounded-full h-12 w-12 border-4 border-white border-t-transparent mx-auto mb-4" />
-          <p>読み込み中...</p>
-        </div>
-      </div>
-    );
-  }
+  // ローディング画面は表示せず、すぐに地図を表示
+  // 認証はバックグラウンドで実行される
 
   return (
-    <div className="min-h-screen bg-gray-50 flex flex-col">
+    <div className="fixed inset-0 bg-gray-50 flex flex-col overflow-hidden">
       {/* Header */}
       <header className="bg-white shadow-sm px-4 py-3 flex items-center justify-between flex-shrink-0 safe-top z-[100] relative">
         <div className="flex items-center gap-2">
-          <h1 className="text-xl font-bold bg-gradient-to-r from-blue-500 to-emerald-500 bg-clip-text text-transparent">
-            Mapika
-          </h1>
+          {isUserLoggedIn && profile?.displayName ? (
+            <h1 className="text-lg font-bold text-gray-800">
+              {profile.displayName}
+            </h1>
+          ) : (
+            <h1 className="text-xl font-bold" style={{ color: BRAND_GREEN }}>
+              マピカ
+            </h1>
+          )}
           {userRole && (
-            <span className={`text-xs px-2 py-0.5 rounded-full ${
-              userRole === 'crew' ? 'bg-blue-100 text-blue-700' : 'bg-emerald-100 text-emerald-700'
-            }`}>
+            <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
               {userRole === 'crew' ? 'クルー' : 'ホスト'}
             </span>
           )}
@@ -949,19 +1339,22 @@ export function UnifiedApp() {
                 <>
                   <button
                     onClick={() => setShowLocationSearch(true)}
-                    className="px-2 py-1.5 rounded-lg text-xs font-medium bg-gray-100 text-gray-600 hover:bg-gray-200"
+                    className="w-11 h-11 rounded-xl bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-600 transition-colors"
+                    title="場所検索"
                   >
-                    🔍 検索
+                    <StatusIcon type="search" className="w-5 h-5" />
                   </button>
                   <button
                     onClick={() => setShowFilters(!showFilters)}
-                    className={`px-2 py-1.5 rounded-lg text-xs font-medium ${
+                    className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
                       showFilters || selectedRating > 0 || selectedRadius > 0
-                        ? 'bg-blue-500 text-white'
+                        ? 'text-white'
                         : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                     }`}
+                    style={showFilters || selectedRating > 0 || selectedRadius > 0 ? { backgroundColor: BRAND_GREEN } : undefined}
+                    title="フィルター"
                   >
-                    📍 範囲
+                    <StatusIcon type="filter" className="w-5 h-5" />
                   </button>
                 </>
               )}
@@ -969,10 +1362,10 @@ export function UnifiedApp() {
               {hostViewMode === 'properties' && (
                 <button
                   onClick={handleJumpToHighestFeeProperty}
-                  className="w-8 h-8 rounded-lg bg-gray-100 hover:bg-emerald-100 flex items-center justify-center text-gray-600 hover:text-emerald-600 transition-colors"
+                  className="w-11 h-11 rounded-xl bg-gray-100 hover:bg-emerald-100 flex items-center justify-center text-gray-600 hover:text-emerald-600 transition-colors"
                   title="最高清掃料物件へ移動"
                 >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                     <circle cx="12" cy="12" r="4" />
                     <line x1="12" y1="2" x2="12" y2="6" />
                     <line x1="12" y1="18" x2="12" y2="22" />
@@ -984,31 +1377,51 @@ export function UnifiedApp() {
               {/* ビュー切り替え */}
               <button
                 onClick={() => setHostViewMode(hostViewMode === 'map' ? 'properties' : 'map')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
-                  hostViewMode === 'map'
-                    ? 'bg-blue-500 text-white'
-                    : 'bg-emerald-500 text-white'
-                }`}
+                className="w-11 h-11 rounded-xl text-white flex items-center justify-center"
+                style={{ backgroundColor: BRAND_GREEN }}
+                title={hostViewMode === 'map' ? '案件ビュー' : '物件ビュー'}
               >
-                {hostViewMode === 'map' ? '📍 案件' : '🏠 物件'}
+                <StatusIcon type={hostViewMode === 'map' ? 'location' : 'home'} className="w-5 h-5" />
+              </button>
+            </>
+          )}
+
+          {/* クルー用: マップタブ時のボタン */}
+          {userRole === 'crew' && activeTab === 'map' && (
+            <>
+              <button
+                onClick={() => setShowLocationSearch(true)}
+                className="w-11 h-11 rounded-xl bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-600 transition-colors"
+                title="場所検索"
+              >
+                <StatusIcon type="search" className="w-5 h-5" />
+              </button>
+              <button
+                onClick={() => setShowFilters(!showFilters)}
+                className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
+                  showFilters || selectedRating > 0 || selectedRadius > 0
+                    ? 'text-white'
+                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                }`}
+                style={showFilters || selectedRating > 0 || selectedRadius > 0 ? { backgroundColor: BRAND_GREEN } : undefined}
+                title="フィルター"
+              >
+                <StatusIcon type="filter" className="w-5 h-5" />
               </button>
             </>
           )}
 
           {/* プロフィール/ログインボタン */}
           {isUserLoggedIn && profile ? (
-            <button
-              onClick={() => setShowRoleSelector(true)}
-              className="flex items-center gap-1 px-1 py-1 rounded-lg hover:bg-gray-100 transition-colors"
-            >
+            <div className="flex items-center justify-center w-11 h-11">
               {profile.pictureUrl ? (
-                <img src={profile.pictureUrl} alt="" className="w-7 h-7 rounded-full border-2 border-green-400" />
+                <img src={profile.pictureUrl} alt="" className="w-9 h-9 rounded-full border-2 border-green-400" />
               ) : (
-                <div className="w-7 h-7 rounded-full bg-green-100 flex items-center justify-center text-green-600 text-sm">
-                  ✓
+                <div className="w-9 h-9 rounded-full bg-green-100 flex items-center justify-center text-green-600 text-base">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>
                 </div>
               )}
-            </button>
+            </div>
           ) : isUserLoggedIn && !profile ? (
             <button
               onClick={handleLogin}
@@ -1033,92 +1446,6 @@ export function UnifiedApp() {
           )}
         </div>
       </header>
-
-      {/* Filter Bar - クルー専用 */}
-      {activeTab === 'map' && userRole !== 'host' && (
-        <div className="bg-gradient-to-r from-blue-500 to-blue-600 text-white z-10">
-          <div className="px-4 py-3">
-            <div className="flex items-center justify-between">
-              <div>
-                {isLocating ? (
-                  <span className="animate-pulse">📍 位置情報取得中...</span>
-                ) : (
-                  <div>
-                    <p className="font-bold text-lg">
-                      🎯 <span className="text-yellow-300">{nearbyCount}件</span>
-                      <span className="text-sm text-white/70 ml-1">/ {totalCount}件中</span>
-                    </p>
-                    <p className="text-xs text-white/70">
-                      {selectedRadius > 0 ? `${selectedRadius}km以内` : '全エリア'}
-                      {selectedRating > 0 && ` / ★${selectedRating}以上`}
-                    </p>
-                  </div>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setShowLocationSearch(true)}
-                  className="px-4 py-2 rounded-full text-sm font-medium transition-all bg-white/20 text-white hover:bg-white/30"
-                >
-                  🔍 場所
-                </button>
-                <button
-                  onClick={() => setShowFilters(!showFilters)}
-                  className={`px-4 py-2 rounded-full text-sm font-medium transition-all ${
-                    showFilters || selectedRating > 0
-                      ? 'bg-white text-blue-600'
-                      : 'bg-white/20 text-white hover:bg-white/30'
-                  }`}
-                >
-                  🎚️ フィルター
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {showFilters && (
-            <div className="px-4 pb-4 space-y-3 border-t border-white/20 pt-3">
-              <div>
-                <p className="text-xs text-white/70 mb-2">📍 距離</p>
-                <div className="flex gap-1 flex-wrap">
-                  {RADIUS_OPTIONS.map((option) => (
-                    <button
-                      key={option.value}
-                      onClick={() => setSelectedRadius(option.value)}
-                      className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
-                        selectedRadius === option.value
-                          ? 'bg-white text-blue-600'
-                          : 'bg-white/20 text-white hover:bg-white/30'
-                      }`}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <p className="text-xs text-white/70 mb-2">💰 報酬の魅力度</p>
-                <div className="flex gap-1 flex-wrap">
-                  {PRICE_RATING_FILTER_OPTIONS.map((option) => (
-                    <button
-                      key={option.value}
-                      onClick={() => setSelectedRating(option.value)}
-                      className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all flex items-center gap-1 ${
-                        selectedRating === option.value
-                          ? 'bg-white text-blue-600'
-                          : 'bg-white/20 text-white hover:bg-white/30'
-                      }`}
-                    >
-                      <span>{option.emoji}</span>
-                      <span>{option.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Main Content */}
       <main className="flex-1 relative overflow-hidden">
@@ -1149,7 +1476,7 @@ export function UnifiedApp() {
                         </div>
                         <div className="space-y-3">
                           <div>
-                            <p className="text-xs text-gray-500 mb-1">📍 距離</p>
+                            <p className="text-xs text-gray-500 mb-1 flex items-center gap-1"><StatusIcon type="location" className="w-3 h-3" /> 距離</p>
                             <div className="flex gap-1 flex-wrap">
                               {RADIUS_OPTIONS.map((option) => (
                                 <button
@@ -1157,7 +1484,7 @@ export function UnifiedApp() {
                                   onClick={() => setSelectedRadius(option.value)}
                                   className={`px-2 py-1 rounded-full text-xs font-medium ${
                                     selectedRadius === option.value
-                                      ? 'bg-blue-500 text-white'
+                                      ? 'bg-emerald-500 text-white'
                                       : 'bg-gray-100 text-gray-600'
                                   }`}
                                 >
@@ -1167,7 +1494,7 @@ export function UnifiedApp() {
                             </div>
                           </div>
                           <div>
-                            <p className="text-xs text-gray-500 mb-1">💰 報酬</p>
+                            <p className="text-xs text-gray-500 mb-1 flex items-center gap-1"><StatusIcon type="coin" className="w-3 h-3" /> 報酬</p>
                             <div className="flex gap-1 flex-wrap">
                               {PRICE_RATING_FILTER_OPTIONS.map((option) => (
                                 <button
@@ -1175,7 +1502,7 @@ export function UnifiedApp() {
                                   onClick={() => setSelectedRating(option.value)}
                                   className={`px-2 py-1 rounded-full text-xs font-medium ${
                                     selectedRating === option.value
-                                      ? 'bg-blue-500 text-white'
+                                      ? 'bg-emerald-500 text-white'
                                       : 'bg-gray-100 text-gray-600'
                                   }`}
                                 >
@@ -1218,9 +1545,9 @@ export function UnifiedApp() {
                         () => setIsLocating(false)
                       );
                     }}
-                    className="absolute bottom-24 right-4 w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center text-xl z-10"
+                    className="absolute bottom-32 right-4 w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center z-10"
                   >
-                    {isLocating ? '⏳' : '📍'}
+                    {isLocating ? <StatusIcon type="loader" className="w-6 h-6 text-gray-500" /> : <StatusIcon type="location" className="w-6 h-6" style={{ color: BRAND_GREEN }} />}
                   </button>
                 )}
               </>
@@ -1238,7 +1565,68 @@ export function UnifiedApp() {
                     defaultCenter={demoMode ? ONNA_VILLAGE : OKINAWA_CENTER}
                   />
                 </div>
-                {userLocation && (
+                {/* フィルターパネル */}
+                {showFilters && (
+                  <div className="absolute top-2 left-2 right-2 bg-white rounded-xl shadow-lg p-3 z-[1000]">
+                    <div className="flex items-center justify-between mb-2">
+                      <p className="text-sm font-medium text-gray-700">絞り込み</p>
+                      <button onClick={() => setShowFilters(false)} className="text-gray-400 text-lg">×</button>
+                    </div>
+                    <div className="space-y-3">
+                      <div>
+                        <p className="text-xs text-gray-500 mb-1 flex items-center gap-1"><StatusIcon type="location" className="w-3 h-3" /> 距離</p>
+                        <div className="flex gap-1 flex-wrap">
+                          {RADIUS_OPTIONS.map((option) => (
+                            <button
+                              key={option.value}
+                              onClick={() => setSelectedRadius(option.value)}
+                              className={`px-2 py-1 rounded-full text-xs font-medium ${
+                                selectedRadius === option.value
+                                  ? 'bg-emerald-500 text-white'
+                                  : 'bg-gray-100 text-gray-600'
+                              }`}
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <p className="text-xs text-gray-500 mb-1 flex items-center gap-1"><StatusIcon type="coin" className="w-3 h-3" /> 報酬</p>
+                        <div className="flex gap-1 flex-wrap">
+                          {PRICE_RATING_FILTER_OPTIONS.map((option) => (
+                            <button
+                              key={option.value}
+                              onClick={() => setSelectedRating(option.value)}
+                              className={`px-2 py-1 rounded-full text-xs font-medium ${
+                                selectedRating === option.value
+                                  ? 'bg-emerald-500 text-white'
+                                  : 'bg-gray-100 text-gray-600'
+                              }`}
+                            >
+                              {option.emoji} {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                <div className="absolute bottom-32 right-4 flex gap-2 z-10">
+                  {/* 現在地に戻るボタン */}
+                  {userLocation && (
+                    <button
+                      onClick={() => {
+                        // 現在地にマップを移動（TaskMapのcenterを更新）
+                        setUserLocation({ ...userLocation });
+                      }}
+                      className="w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center z-10"
+                      title="現在地に戻る"
+                    >
+                      <div className="w-5 h-5 bg-emerald-500 rounded-full border-3 border-white" style={{ boxShadow: '0 0 0 2px #10B981' }} />
+                    </button>
+                  )}
+                  {/* 位置情報を再取得するボタン */}
                   <button
                     onClick={() => {
                       setIsLocating(true);
@@ -1250,11 +1638,11 @@ export function UnifiedApp() {
                         () => setIsLocating(false)
                       );
                     }}
-                    className="absolute bottom-24 right-4 w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center text-xl z-10"
+                    className="w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center z-10"
                   >
-                    {isLocating ? '⏳' : '📍'}
+                    {isLocating ? <StatusIcon type="loader" className="w-6 h-6 text-gray-500" /> : <StatusIcon type="location" className="w-6 h-6" style={{ color: BRAND_GREEN }} />}
                   </button>
-                )}
+                </div>
               </>
             )}
           </>
@@ -1295,31 +1683,69 @@ export function UnifiedApp() {
                     </button>
                   </div>
                 ) : (
-                  <button
-                    onClick={() => setIsDeleteMode(true)}
-                    className="p-2 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-red-500 transition-colors"
-                    title="物件を削除"
-                  >
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <polyline points="3 6 5 6 21 6"></polyline>
-                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                      <line x1="10" y1="11" x2="10" y2="17"></line>
-                      <line x1="14" y1="11" x2="14" y2="17"></line>
-                    </svg>
-                  </button>
+                  <div className="flex items-center gap-1">
+                    {/* 更新ボタン */}
+                    <button
+                      onClick={handleRefreshProperties}
+                      disabled={isRefreshing}
+                      className="p-2 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-emerald-500 transition-colors disabled:opacity-50"
+                      title="データを更新"
+                    >
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className={isRefreshing ? 'animate-spin' : ''}
+                      >
+                        <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+                        <path d="M21 3v5h-5" />
+                      </svg>
+                    </button>
+                    {/* 削除ボタン */}
+                    <button
+                      onClick={() => setIsDeleteMode(true)}
+                      className="p-2 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-red-500 transition-colors"
+                      title="物件を削除"
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="3 6 5 6 21 6"></polyline>
+                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                        <line x1="10" y1="11" x2="10" y2="17"></line>
+                        <line x1="14" y1="11" x2="14" y2="17"></line>
+                      </svg>
+                    </button>
+                  </div>
                 )}
               </div>
               <div className="flex flex-wrap gap-2">
-                {(['cleaning_waiting', 'cleaning_in_progress', 'cleaning_done', 'guest_staying'] as PropertyStatus[]).map(status => {
+                {(['recruiting_crew', 'cleaning_waiting', 'cleaning_in_progress', 'cleaning_done', 'guest_staying'] as PropertyStatus[]).map(status => {
                   const config = PROPERTY_STATUS_CONFIG[status];
                   const count = properties.filter(p => p.status === status).length;
                   if (count === 0) return null;
                   return (
-                    <span key={status} className={`px-3 py-1 rounded-full text-xs font-medium ${config.bgColor} ${config.color} border ${config.borderColor}`}>
-                      {config.icon} {config.label}: {count}
+                    <span key={status} className={`px-3 py-1 rounded-full text-xs font-medium ${config.bgColor} ${config.color} border ${config.borderColor} flex items-center gap-1`}>
+                      <StatusIcon type={config.iconType} className="w-3 h-3" /> {config.label}: {count}
                     </span>
                   );
                 })}
+                {isLoadingProperties ? (
+                  <span className="px-3 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-500 flex items-center gap-1">
+                    <svg className="animate-spin h-3 w-3" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                    </svg>
+                    読み込み中...
+                  </span>
+                ) : properties.length === 0 ? (
+                  <span className="px-3 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-500">
+                    物件がありません
+                  </span>
+                ) : null}
               </div>
             </div>
 
@@ -1331,14 +1757,41 @@ export function UnifiedApp() {
                 return (
                   <div
                     key={property.id}
-                    onClick={isDeleteMode ? () => toggleDeleteSelection(property.id) : undefined}
-                    className={`p-4 rounded-xl border-2 ${config.bgColor} ${config.borderColor} ${config.animate ? 'animate-pulse-slow' : ''} ${
-                      isDeleteMode ? 'cursor-pointer' : ''
-                    } ${isSelected ? 'ring-2 ring-red-500 ring-offset-2' : ''}`}
+                    onClick={() => {
+                      if (isDeleteMode) {
+                        toggleDeleteSelection(property.id);
+                      } else {
+                        setSelectedProperty(property);
+                      }
+                    }}
+                    className={`rounded-xl border-2 overflow-hidden cursor-pointer active:scale-[0.98] transition-transform ${config.bgColor} ${config.borderColor} ${config.animate ? 'animate-pulse-slow' : ''} ${isSelected ? 'ring-2 ring-red-500 ring-offset-2' : ''}`}
                   >
+                    {/* 物件写真プレビュー */}
+                    {property.photoUrl && (
+                      <div className="w-full h-32 bg-gray-200 relative">
+                        <img
+                          src={property.photoUrl}
+                          alt={property.name}
+                          className="w-full h-full object-cover"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).style.display = 'none';
+                          }}
+                        />
+                        {isDeleteMode && isSelected && (
+                          <div className="absolute inset-0 bg-red-500/30 flex items-center justify-center">
+                            <div className="w-10 h-10 rounded-full bg-red-500 flex items-center justify-center">
+                              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3">
+                                <polyline points="20 6 9 17 4 12"></polyline>
+                              </svg>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <div className="p-4">
                     <div className="flex justify-between items-start mb-2">
                       <div className="flex items-start gap-3">
-                        {isDeleteMode && (
+                        {isDeleteMode && !property.photoUrl && (
                           <div className={`w-6 h-6 rounded-full border-2 flex items-center justify-center mt-0.5 ${
                             isSelected ? 'bg-red-500 border-red-500 text-white' : 'border-gray-300'
                           }`}>
@@ -1354,47 +1807,59 @@ export function UnifiedApp() {
                           <p className="text-xs text-gray-500">{property.address}</p>
                         </div>
                       </div>
-                      <span className={`px-2 py-1 rounded-full text-xs font-medium ${config.bgColor} ${config.color} border ${config.borderColor}`}>
-                        {config.icon} {config.label}
+                      <span className={`px-2 py-1 rounded-full text-xs font-medium ${config.bgColor} ${config.color} border ${config.borderColor} flex items-center gap-1`}>
+                        <StatusIcon type={config.iconType} className="w-3 h-3" /> {config.label}
                       </span>
                     </div>
 
                     {property.status === 'cleaning_in_progress' && property.cleaningCrew && (
-                      <p className="text-sm text-blue-600 mt-2">🧹 {property.cleaningCrew}さんが清掃中</p>
+                      <p className="text-sm text-sky-600 mt-2 flex items-center gap-1">
+                        <StatusIcon type="sparkle" className="w-4 h-4" /> {property.cleaningCrew}さんが清掃中
+                      </p>
                     )}
                     {property.status === 'cleaning_waiting' && property.nextCheckin && (
-                      <p className="text-sm text-orange-600 mt-2">⏰ 次のチェックイン: {property.nextCheckin}</p>
+                      <p className="text-sm text-amber-600 mt-2 flex items-center gap-1">
+                        <StatusIcon type="clock" className="w-4 h-4" /> 次のチェックイン: {property.nextCheckin}
+                      </p>
                     )}
                     {property.status === 'cleaning_done' && property.nextCheckin && (
-                      <p className="text-sm text-green-600 mt-2">✨ 準備完了 - チェックイン: {property.nextCheckin}</p>
+                      <p className="text-sm text-emerald-600 mt-2 flex items-center gap-1">
+                        <StatusIcon type="check" className="w-4 h-4" /> 準備完了 - チェックイン: {property.nextCheckin}
+                      </p>
                     )}
                     {property.status === 'guest_staying' && property.nextCheckout && (
-                      <p className="text-sm text-pink-600 mt-2">🚪 チェックアウト: {property.nextCheckout}</p>
+                      <p className="text-sm text-rose-600 mt-2 flex items-center gap-1">
+                        <StatusIcon type="bed" className="w-4 h-4" /> チェックアウト: {property.nextCheckout}
+                      </p>
                     )}
 
-                    <div className="flex gap-2 mt-3">
-                      {property.status === 'cleaning_waiting' && (
-                        <button
-                          onClick={() => setSelectedProperty(property)}
-                          className="flex-1 py-2 bg-orange-500 text-white rounded-lg text-sm font-medium"
-                        >
-                          クルーを探す
-                        </button>
-                      )}
-                      {property.status === 'cleaning_in_progress' && (
-                        <button
-                          onClick={() => setSelectedProperty(property)}
-                          className="flex-1 py-2 bg-blue-500 text-white rounded-lg text-sm font-medium"
-                        >
-                          進捗を確認
-                        </button>
-                      )}
-                      <button
-                        onClick={() => setSelectedProperty(property)}
-                        className="px-4 py-2 bg-white border border-gray-200 rounded-lg text-sm text-gray-600"
-                      >
-                        詳細
-                      </button>
+                    {(property.status === 'cleaning_waiting' || property.status === 'cleaning_in_progress') && (
+                      <div className="flex gap-2 mt-3">
+                        {property.status === 'cleaning_waiting' && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedProperty(property);
+                            }}
+                            className="flex-1 py-2 text-white rounded-lg text-sm font-medium"
+                            style={{ backgroundColor: BRAND_GREEN }}
+                          >
+                            クルーを探す
+                          </button>
+                        )}
+                        {property.status === 'cleaning_in_progress' && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedProperty(property);
+                            }}
+                            className="flex-1 py-2 bg-emerald-500 text-white rounded-lg text-sm font-medium"
+                          >
+                            進捗を確認
+                          </button>
+                        )}
+                      </div>
+                    )}
                     </div>
                   </div>
                 );
@@ -1429,10 +1894,11 @@ export function UnifiedApp() {
                       }`}
                     >
                       <div className="flex justify-between items-start mb-2">
-                        <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                        <span className={`px-2 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 ${
                           task.is_emergency ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'
                         }`}>
-                          {task.is_emergency ? '🚨 緊急' : '🧹 通常'}
+                          <StatusIcon type={task.is_emergency ? 'emergency' : 'sparkle'} className="w-3 h-3" />
+                          {task.is_emergency ? '緊急' : '通常'}
                         </span>
                         <span className="font-bold text-gray-800 text-lg">
                           ¥{task.pricing.amount.toLocaleString()}
@@ -1457,9 +1923,9 @@ export function UnifiedApp() {
         {activeTab === 'register' && userRole === 'host' && (
           <div className="p-4 space-y-4 overflow-y-auto h-full pb-24">
             {/* Step 1: Airbnb URL入力 */}
-            <div className="bg-gradient-to-r from-emerald-50 to-teal-50 rounded-xl p-4 border border-emerald-200">
+            <div className="bg-gradient-to-r from-emerald-50 to-emerald-100 rounded-xl p-4 border border-emerald-200">
               <div className="flex items-center gap-2 mb-3">
-                <span className="w-6 h-6 bg-emerald-500 text-white rounded-full flex items-center justify-center text-sm font-bold">1</span>
+                <span className="w-6 h-6 bg-[#00BF00] text-white rounded-full flex items-center justify-center text-sm font-bold">1</span>
                 <h3 className="font-bold text-gray-800">Airbnb URLをペースト</h3>
               </div>
               <p className="text-xs text-gray-500 mb-3">
@@ -1477,10 +1943,10 @@ export function UnifiedApp() {
                 <button
                   onClick={handleFetchAirbnb}
                   disabled={isFetchingAirbnb || !airbnbUrl.trim()}
-                  className="px-4 py-3 bg-emerald-500 text-white rounded-xl text-sm font-medium disabled:opacity-50 min-w-[80px]"
+                  className="px-4 py-3 bg-[#00BF00] text-white rounded-xl text-sm font-medium disabled:opacity-50 min-w-[80px]"
                 >
                   {isFetchingAirbnb ? (
-                    <span className="animate-spin inline-block">⏳</span>
+                    <StatusIcon type="loader" className="w-5 h-5" />
                   ) : (
                     '取得'
                   )}
@@ -1507,15 +1973,32 @@ export function UnifiedApp() {
 
                 <div className="p-4">
                   <div className="flex items-center gap-2 mb-3">
-                    <span className="w-6 h-6 bg-emerald-500 text-white rounded-full flex items-center justify-center text-sm font-bold">2</span>
+                    <span className="w-6 h-6 bg-[#00BF00] text-white rounded-full flex items-center justify-center text-sm font-bold">2</span>
                     <h3 className="font-bold text-gray-800">取得した物件情報</h3>
                     <span className="ml-auto text-xs bg-emerald-100 text-emerald-700 px-2 py-1 rounded-full">取得完了</span>
                   </div>
 
-                  {/* 物件名・住所 */}
-                  <div className="mb-4">
+                  {/* 物件名 */}
+                  <div className="mb-2">
                     <p className="text-lg font-bold text-gray-800">{fetchedPropertyData.name}</p>
-                    <p className="text-sm text-gray-500">{fetchedPropertyData.address}</p>
+                    <p className="text-sm text-gray-400">{fetchedPropertyData.address}</p>
+                  </div>
+
+                  {/* 詳細住所入力 */}
+                  <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+                    <label className="text-sm font-medium text-amber-700 mb-1 flex items-center gap-1">
+                      <StatusIcon type="location" className="w-4 h-4" /> 詳細住所（必須）
+                    </label>
+                    <input
+                      type="text"
+                      value={detailedAddress}
+                      onChange={(e) => setDetailedAddress(e.target.value)}
+                      placeholder="例: 沖縄県国頭郡恩納村名嘉真1234-5"
+                      className="w-full px-3 py-2 border border-amber-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white"
+                    />
+                    <p className="text-xs text-amber-600 mt-1">
+                      この住所がマップ上の位置として登録されます
+                    </p>
                   </div>
 
                 {/* スペック */}
@@ -1561,17 +2044,17 @@ export function UnifiedApp() {
 
             {/* Step 3: 清掃相場 */}
             {cleaningEstimate && (
-              <div className="bg-gradient-to-r from-blue-50 to-indigo-50 rounded-xl p-4 border border-blue-200">
+              <div className="bg-gradient-to-r from-emerald-50 to-emerald-100 rounded-xl p-4 border border-emerald-200">
                 <div className="flex items-center gap-2 mb-3">
-                  <span className="w-6 h-6 bg-blue-500 text-white rounded-full flex items-center justify-center text-sm font-bold">3</span>
+                  <span className="w-6 h-6 bg-emerald-500 text-white rounded-full flex items-center justify-center text-sm font-bold">3</span>
                   <h3 className="font-bold text-gray-800">清掃相場価格</h3>
-                  <span className="ml-auto text-xs bg-blue-100 text-blue-700 px-2 py-1 rounded-full">AI算出</span>
+                  <span className="ml-auto text-xs bg-emerald-100 text-emerald-700 px-2 py-1 rounded-full">AI算出</span>
                 </div>
 
                 <div className="bg-white rounded-xl p-4 mb-3">
                   <div className="text-center">
                     <p className="text-sm text-gray-500 mb-1">推奨清掃料金</p>
-                    <p className="text-3xl font-bold text-blue-600">
+                    <p className="text-3xl font-bold text-emerald-600">
                       ¥{cleaningEstimate.recommended.toLocaleString()}
                     </p>
                     <p className="text-xs text-gray-400 mt-1">
@@ -1599,12 +2082,35 @@ export function UnifiedApp() {
 
             {/* 登録ボタン */}
             {fetchedPropertyData && cleaningEstimate && (
-              <button
-                onClick={handleRegisterProperty}
-                className="w-full py-4 bg-emerald-500 text-white rounded-xl font-bold text-lg shadow-lg hover:bg-emerald-600 transition-colors"
-              >
-                この物件を登録する
-              </button>
+              <div className="space-y-3">
+                {!detailedAddress.trim() && (
+                  <p className="text-center text-sm text-amber-600 flex items-center justify-center gap-1">
+                    <StatusIcon type="alert" className="w-4 h-4" /> 詳細住所を入力してください
+                  </p>
+                )}
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => {
+                      setFetchedPropertyData(null);
+                      setCleaningEstimate(null);
+                      setAirbnbUrl('');
+                      setFetchError(null);
+                      setDetailedAddress('');
+                    }}
+                    disabled={isGeocodingAddress}
+                    className="flex-1 py-4 bg-gray-200 text-gray-700 rounded-xl font-bold text-lg hover:bg-gray-300 transition-colors disabled:opacity-50"
+                  >
+                    キャンセル
+                  </button>
+                  <button
+                    onClick={handleRegisterProperty}
+                    disabled={!detailedAddress.trim() || isGeocodingAddress}
+                    className="flex-1 py-4 bg-[#00BF00] text-white rounded-xl font-bold text-lg shadow-lg hover:bg-[#00A000] transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:shadow-none"
+                  >
+                    {isGeocodingAddress ? '登録中...' : '登録する'}
+                  </button>
+                </div>
+              </div>
             )}
 
             {/* ヘルプ */}
@@ -1639,13 +2145,6 @@ export function UnifiedApp() {
                 <div className="bg-white rounded-xl p-4 shadow-sm">
                   <h3 className="font-medium text-gray-800 mb-3">設定</h3>
                   <div className="space-y-2">
-                    <button
-                      onClick={() => setShowRoleSelector(true)}
-                      className="w-full p-3 text-left text-gray-700 hover:bg-gray-50 rounded-lg flex justify-between"
-                    >
-                      <span>役割を変更</span>
-                      <span className="text-gray-400">→</span>
-                    </button>
                     <button className="w-full p-3 text-left text-gray-700 hover:bg-gray-50 rounded-lg flex justify-between">
                       <span>通知設定</span>
                       <span className="text-gray-400">→</span>
@@ -1667,7 +2166,7 @@ export function UnifiedApp() {
             ) : (
               <div className="text-center py-12">
                 <div className="w-20 h-20 mx-auto mb-4 bg-gray-100 rounded-full flex items-center justify-center">
-                  <span className="text-4xl">👤</span>
+                  <StatusIcon type="user" className="w-10 h-10 text-gray-400" />
                 </div>
                 <p className="text-lg font-medium text-gray-800 mb-2">未ログイン</p>
                 <p className="text-gray-500 mb-6 text-sm">
@@ -1676,8 +2175,11 @@ export function UnifiedApp() {
                 </p>
                 <button
                   onClick={handleLogin}
-                  className="px-8 py-4 bg-[#00B900] text-white font-bold rounded-xl text-lg shadow-lg"
+                  className="flex items-center justify-center gap-3 px-8 py-4 bg-[#00B900] text-white font-bold rounded-xl text-lg shadow-lg"
                 >
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M19.365 9.863c.349 0 .63.285.63.631 0 .345-.281.63-.63.63H17.61v1.125h1.755c.349 0 .63.283.63.63 0 .344-.281.629-.63.629h-2.386c-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.627-.63h2.386c.349 0 .63.285.63.63 0 .349-.281.63-.63.63H17.61v1.125h1.755zm-3.855 3.016c0 .27-.174.51-.432.596-.064.021-.133.031-.199.031-.211 0-.391-.09-.51-.25l-2.443-3.317v2.94c0 .344-.279.629-.631.629-.346 0-.626-.285-.626-.629V8.108c0-.27.173-.51.43-.595.06-.023.136-.033.194-.033.195 0 .375.104.495.254l2.462 3.33V8.108c0-.345.282-.63.63-.63.345 0 .63.285.63.63v4.771zm-5.741 0c0 .344-.282.629-.631.629-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.627-.63.349 0 .631.285.631.63v4.771zm-2.466.629H4.917c-.345 0-.63-.285-.63-.629V8.108c0-.345.285-.63.63-.63.348 0 .63.285.63.63v4.141h1.756c.348 0 .629.283.629.63 0 .344-.281.629-.629.629M24 10.314C24 4.943 18.615.572 12 .572S0 4.943 0 10.314c0 4.811 4.27 8.842 10.035 9.608.391.082.923.258 1.058.59.12.301.079.766.038 1.08l-.164 1.02c-.045.301-.24 1.186 1.049.645 1.291-.539 6.916-4.078 9.436-6.975C23.176 14.393 24 12.458 24 10.314"/>
+                  </svg>
                   LINE でログイン
                 </button>
               </div>
@@ -1686,39 +2188,60 @@ export function UnifiedApp() {
         )}
       </main>
 
-      {/* Bottom Navigation */}
-      <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 px-4 py-2 safe-bottom z-[5000] shadow-lg">
-        <div className="flex justify-around">
+      {/* Bottom Navigation - Frosted Glass Style */}
+      <nav className="fixed bottom-0 left-0 right-0 z-[5000]" style={{ touchAction: 'none', paddingBottom: 'env(safe-area-inset-bottom)' }}>
+        <div
+          className="flex justify-around items-center py-2 px-2 rounded-full"
+          style={{
+            background: 'rgba(255, 255, 255, 0.85)',
+            backdropFilter: 'blur(20px)',
+            WebkitBackdropFilter: 'blur(20px)',
+            boxShadow: '0 4px 30px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.05)',
+            border: '1px solid rgba(255, 255, 255, 0.3)',
+          }}
+        >
           {userRole === 'host' ? (
             /* ホスト用ナビ（4タブ: マップ、管理物件、物件登録、マイページ） */
             <>
               <button
                 onClick={() => setActiveTab('map')}
-                className={`flex flex-col items-center py-2 px-3 ${activeTab === 'map' ? 'text-emerald-500' : 'text-gray-400'}`}
+                className={`flex flex-col items-center py-2 px-4 rounded-full transition-all ${
+                  activeTab === 'map' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'map' ? BRAND_GREEN : '#6B7280' }}
               >
-                <span className="text-2xl">🗺️</span>
-                <span className="text-xs mt-1">マップ</span>
+                <StatusIcon type="map" className="w-6 h-6" />
+                <span className="text-[10px] mt-0.5 font-medium">マップ</span>
               </button>
               <button
                 onClick={() => setActiveTab('list')}
-                className={`flex flex-col items-center py-2 px-3 ${activeTab === 'list' ? 'text-emerald-500' : 'text-gray-400'}`}
+                className={`flex flex-col items-center py-2 px-4 rounded-full transition-all ${
+                  activeTab === 'list' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'list' ? BRAND_GREEN : '#6B7280' }}
               >
-                <span className="text-2xl">🏠</span>
-                <span className="text-xs mt-1">管理物件</span>
+                <StatusIcon type="building" className="w-6 h-6" />
+                <span className="text-[10px] mt-0.5 font-medium">管理物件</span>
               </button>
               <button
                 onClick={() => setActiveTab('register')}
-                className={`flex flex-col items-center py-2 px-3 ${activeTab === 'register' ? 'text-emerald-500' : 'text-gray-400'}`}
+                className={`flex flex-col items-center py-2 px-4 rounded-full transition-all ${
+                  activeTab === 'register' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'register' ? BRAND_GREEN : '#6B7280' }}
               >
-                <span className="text-2xl">➕</span>
-                <span className="text-xs mt-1">物件登録</span>
+                <StatusIcon type="plus" className="w-6 h-6" />
+                <span className="text-[10px] mt-0.5 font-medium">物件登録</span>
               </button>
               <button
                 onClick={() => setActiveTab('mypage')}
-                className={`flex flex-col items-center py-2 px-3 ${activeTab === 'mypage' ? 'text-emerald-500' : 'text-gray-400'}`}
+                className={`flex flex-col items-center py-2 px-4 rounded-full transition-all ${
+                  activeTab === 'mypage' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'mypage' ? BRAND_GREEN : '#6B7280' }}
               >
-                <span className="text-2xl">👤</span>
-                <span className="text-xs mt-1">マイページ</span>
+                <StatusIcon type="user" className="w-6 h-6" />
+                <span className="text-[10px] mt-0.5 font-medium">マイページ</span>
               </button>
             </>
           ) : (
@@ -1726,24 +2249,33 @@ export function UnifiedApp() {
             <>
               <button
                 onClick={() => setActiveTab('map')}
-                className={`flex flex-col items-center py-2 px-4 ${activeTab === 'map' ? 'text-blue-500' : 'text-gray-400'}`}
+                className={`flex flex-col items-center py-2 px-6 rounded-full transition-all ${
+                  activeTab === 'map' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'map' ? BRAND_GREEN : '#6B7280' }}
               >
-                <span className="text-2xl">🗺️</span>
-                <span className="text-xs mt-1">マップ</span>
+                <StatusIcon type="map" className="w-6 h-6" />
+                <span className="text-[10px] mt-0.5 font-medium">マップ</span>
               </button>
               <button
                 onClick={() => setActiveTab('list')}
-                className={`flex flex-col items-center py-2 px-4 ${activeTab === 'list' ? 'text-blue-500' : 'text-gray-400'}`}
+                className={`flex flex-col items-center py-2 px-6 rounded-full transition-all ${
+                  activeTab === 'list' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'list' ? BRAND_GREEN : '#6B7280' }}
               >
-                <span className="text-2xl">📋</span>
-                <span className="text-xs mt-1">案件</span>
+                <StatusIcon type="list" className="w-6 h-6" />
+                <span className="text-[10px] mt-0.5 font-medium">案件</span>
               </button>
               <button
                 onClick={() => setActiveTab('mypage')}
-                className={`flex flex-col items-center py-2 px-4 ${activeTab === 'mypage' ? 'text-blue-500' : 'text-gray-400'}`}
+                className={`flex flex-col items-center py-2 px-6 rounded-full transition-all ${
+                  activeTab === 'mypage' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'mypage' ? BRAND_GREEN : '#6B7280' }}
               >
-                <span className="text-2xl">👤</span>
-                <span className="text-xs mt-1">マイページ</span>
+                <StatusIcon type="user" className="w-6 h-6" />
+                <span className="text-[10px] mt-0.5 font-medium">マイページ</span>
               </button>
             </>
           )}
@@ -1769,23 +2301,6 @@ export function UnifiedApp() {
           propertyName={`物件 ${workflowTask.propertyId}`}
           onClose={() => setWorkflowTask(null)}
           onComplete={handleCleaningComplete}
-        />
-      )}
-
-      {/* Role Selector Modal */}
-      {showRoleSelector && (
-        <RoleSelector
-          onSelect={handleRoleSelect}
-          onClose={() => setShowRoleSelector(false)}
-          currentRole={userRole}
-        />
-      )}
-
-      {/* Price Analyzer (Host) */}
-      {showPriceAnalyzer && (
-        <PriceAnalyzer
-          hostId={profile?.userId || 'demo'}
-          onClose={() => setShowPriceAnalyzer(false)}
         />
       )}
 
@@ -1818,7 +2333,7 @@ export function UnifiedApp() {
             </div>
 
             {/* Content */}
-            <div className="flex-1 overflow-y-auto">
+            <div className="flex-1 overflow-y-auto pb-32">
               {/* 物件写真 */}
               {selectedProperty.photoUrl ? (
                 <div className="h-48 bg-gray-200">
@@ -1835,8 +2350,8 @@ export function UnifiedApp() {
               ) : (
                 <div className="bg-gray-200 h-48 flex items-center justify-center">
                   <div className="text-center text-gray-400">
-                    <span className="text-5xl">🏠</span>
-                    <p className="text-sm mt-2">物件写真</p>
+                    <StatusIcon type="home" className="w-12 h-12 text-gray-300" />
+                    <p className="text-sm mt-2 text-gray-400">物件写真</p>
                   </div>
                 </div>
               )}
@@ -1846,11 +2361,13 @@ export function UnifiedApp() {
                 <div>
                   <div className="flex items-start justify-between">
                     <h3 className="text-xl font-bold text-gray-800">{selectedProperty.name}</h3>
-                    <span className={`px-2 py-1 rounded-full text-xs font-medium ${PROPERTY_STATUS_CONFIG[selectedProperty.status].bgColor} ${PROPERTY_STATUS_CONFIG[selectedProperty.status].color} border ${PROPERTY_STATUS_CONFIG[selectedProperty.status].borderColor}`}>
-                      {PROPERTY_STATUS_CONFIG[selectedProperty.status].icon} {PROPERTY_STATUS_CONFIG[selectedProperty.status].label}
+                    <span className={`px-2 py-1 rounded-full text-xs font-medium ${PROPERTY_STATUS_CONFIG[selectedProperty.status].bgColor} ${PROPERTY_STATUS_CONFIG[selectedProperty.status].color} border ${PROPERTY_STATUS_CONFIG[selectedProperty.status].borderColor} flex items-center gap-1`}>
+                      <StatusIcon type={PROPERTY_STATUS_CONFIG[selectedProperty.status].iconType} className="w-3 h-3" /> {PROPERTY_STATUS_CONFIG[selectedProperty.status].label}
                     </span>
                   </div>
-                  <p className="text-sm text-gray-500 mt-1">📍 {selectedProperty.address}</p>
+                  <p className="text-sm text-gray-500 mt-1 flex items-center gap-1">
+                    <StatusIcon type="location" className="w-4 h-4" /> {selectedProperty.address}
+                  </p>
                 </div>
 
                 {/* スペック */}
@@ -1858,28 +2375,36 @@ export function UnifiedApp() {
                   <p className="text-sm font-medium text-gray-600 mb-3">物件スペック</p>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="flex items-center gap-2">
-                      <span className="text-lg">🛏️</span>
+                      <div className="w-8 h-8 bg-gray-100 rounded-lg flex items-center justify-center">
+                        <StatusIcon type="building" className="w-4 h-4 text-gray-500" />
+                      </div>
                       <div>
                         <p className="text-xs text-gray-400">部屋数</p>
                         <p className="font-medium text-gray-800">{selectedProperty.rooms || '-'}部屋</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="text-lg">🚿</span>
+                      <div className="w-8 h-8 bg-gray-100 rounded-lg flex items-center justify-center">
+                        <StatusIcon type="bath" className="w-4 h-4 text-gray-500" />
+                      </div>
                       <div>
                         <p className="text-xs text-gray-400">バスルーム</p>
                         <p className="font-medium text-gray-800">{selectedProperty.bathrooms || '-'}室</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="text-lg">👥</span>
+                      <div className="w-8 h-8 bg-gray-100 rounded-lg flex items-center justify-center">
+                        <StatusIcon type="users" className="w-4 h-4 text-gray-500" />
+                      </div>
                       <div>
                         <p className="text-xs text-gray-400">最大人数</p>
                         <p className="font-medium text-gray-800">{selectedProperty.maxGuests || '-'}名</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="text-lg">📐</span>
+                      <div className="w-8 h-8 bg-gray-100 rounded-lg flex items-center justify-center">
+                        <StatusIcon type="maximize" className="w-4 h-4 text-gray-500" />
+                      </div>
                       <div>
                         <p className="text-xs text-gray-400">広さ</p>
                         <p className="font-medium text-gray-800">{selectedProperty.sqm || '-'}㎡</p>
@@ -1897,65 +2422,65 @@ export function UnifiedApp() {
                 )}
 
                 {/* 清掃料金 */}
-                <div className="bg-emerald-50 rounded-xl p-4 border border-emerald-200">
+                <div className="bg-gray-50 rounded-xl p-4 border border-gray-200">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm text-emerald-600">現在の清掃料金</p>
-                      <p className="text-2xl font-bold text-emerald-700">
+                      <p className="text-sm text-gray-500">現在の清掃料金</p>
+                      <p className="text-2xl font-bold" style={{ color: BRAND_GREEN }}>
                         ¥{(selectedProperty.cleaningFee || 0).toLocaleString()}
                       </p>
                     </div>
                     <button
-                      onClick={() => {
-                        setSelectedProperty(null);
-                        setShowPriceAnalyzer(true);
-                      }}
-                      className="px-4 py-2 bg-emerald-500 text-white rounded-lg text-sm font-medium"
+                      onClick={() => setShowAirbnbUrlInput(true)}
+                      className="px-4 py-2 text-white rounded-lg text-sm font-medium flex items-center gap-1 shadow-sm"
+                      style={{ backgroundColor: BRAND_GREEN }}
                     >
-                      📊 相場診断
+                      <StatusIcon type="chart" className="w-4 h-4" /> 相場診断
                     </button>
                   </div>
-                </div>
 
-                {/* Airbnb URL入力 */}
-                <div className="bg-white rounded-xl p-4 border border-gray-200">
-                  <p className="text-sm font-medium text-gray-600 mb-2">Airbnb リスティングURL</p>
-                  <p className="text-xs text-gray-400 mb-3">
-                    URLを入力すると自動で物件情報を取得し、適正価格を診断できます
-                  </p>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      placeholder="https://www.airbnb.com/rooms/..."
-                      defaultValue={selectedProperty.airbnbUrl || ''}
-                      className="flex-1 px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                    <button className="px-4 py-2 bg-gray-800 text-white rounded-lg text-sm font-medium">
-                      取得
+                  {/* Airbnb URL入力（折りたたみ式） */}
+                  <div className="mt-3 pt-3 border-t border-gray-200">
+                    <button
+                      onClick={() => setShowAirbnbUrlInput(!showAirbnbUrlInput)}
+                      className="flex items-center gap-1 text-xs text-gray-500 hover:text-gray-700"
+                    >
+                      <StatusIcon type="chevronRight" className={`w-3 h-3 transition-transform ${showAirbnbUrlInput ? 'rotate-90' : ''}`} />
+                      Airbnb URLから情報を取得
                     </button>
+                    {showAirbnbUrlInput && (
+                      <div className="mt-3">
+                        <p className="text-xs text-gray-500 mb-2">
+                          URLを入力すると自動で物件情報を取得し、適正価格を診断できます
+                        </p>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            placeholder="https://www.airbnb.com/rooms/..."
+                            defaultValue={selectedProperty.airbnbUrl || ''}
+                            className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2"
+                            style={{ '--tw-ring-color': BRAND_GREEN } as React.CSSProperties}
+                          />
+                          <button
+                            className="px-4 py-2 text-white rounded-lg text-sm font-medium"
+                            style={{ backgroundColor: BRAND_GREEN }}
+                          >
+                            取得
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 {/* ステータス別アクション */}
-                {selectedProperty.status === 'cleaning_waiting' && (
-                  <div className="bg-orange-50 rounded-xl p-4 border border-orange-200">
-                    <p className="text-sm font-medium text-orange-700 mb-2">⏳ 清掃待ち</p>
-                    <p className="text-xs text-orange-600 mb-3">
-                      次のチェックイン: {selectedProperty.nextCheckin || '未設定'}
-                    </p>
-                    <button className="w-full py-3 bg-orange-500 text-white rounded-xl font-bold">
-                      清掃クルーを募集する
-                    </button>
-                  </div>
-                )}
-
                 {selectedProperty.status === 'cleaning_in_progress' && (
-                  <div className="bg-blue-50 rounded-xl p-4 border border-blue-200">
-                    <p className="text-sm font-medium text-blue-700 mb-2">🧹 清掃中</p>
-                    <p className="text-xs text-blue-600 mb-3">
+                  <div className="bg-emerald-50 rounded-xl p-4 border border-emerald-200">
+                    <p className="text-sm font-medium text-emerald-700 mb-2 flex items-center gap-1"><StatusIcon type="sparkle" className="w-4 h-4" /> 清掃中</p>
+                    <p className="text-xs text-emerald-600 mb-3">
                       担当: {selectedProperty.cleaningCrew || '未割当'}
                     </p>
-                    <button className="w-full py-3 bg-blue-500 text-white rounded-xl font-bold">
+                    <button className="w-full py-3 bg-emerald-500 text-white rounded-xl font-bold">
                       チャットで連絡
                     </button>
                   </div>
@@ -1963,7 +2488,7 @@ export function UnifiedApp() {
 
                 {selectedProperty.status === 'guest_staying' && (
                   <div className="bg-pink-50 rounded-xl p-4 border border-pink-200">
-                    <p className="text-sm font-medium text-pink-700 mb-2">🛏️ ゲスト滞在中</p>
+                    <p className="text-sm font-medium text-pink-700 mb-2 flex items-center gap-1"><StatusIcon type="bed" className="w-4 h-4" /> ゲスト滞在中</p>
                     <p className="text-xs text-pink-600 mb-3">
                       チェックアウト: {selectedProperty.nextCheckout || '未設定'}
                     </p>
@@ -1972,7 +2497,198 @@ export function UnifiedApp() {
                     </button>
                   </div>
                 )}
+
+                {selectedProperty.status === 'recruiting_crew' && (
+                  <button
+                    onClick={() => {
+                      if (confirm('クルーの募集を停止しますか？')) {
+                        const updated = properties.map(p =>
+                          p.id === selectedProperty.id
+                            ? { ...p, status: 'vacant' as PropertyStatus }
+                            : p
+                        );
+                        setProperties(updated);
+                        setSelectedProperty({ ...selectedProperty, status: 'vacant' as PropertyStatus });
+                      }
+                    }}
+                    className="w-full text-left rounded-xl p-4 border-2 transition-all"
+                    style={{
+                      backgroundColor: `${BRAND_GREEN}10`,
+                      borderColor: `${BRAND_GREEN}40`,
+                    }}
+                  >
+                    <p className="text-sm font-medium mb-2 flex items-center gap-1" style={{ color: BRAND_GREEN }}>
+                      <StatusIcon type="search" className="w-4 h-4" /> クルー募集中
+                    </p>
+                    <p className="text-xs" style={{ color: `${BRAND_GREEN}cc` }}>
+                      清掃クルーからの応募をお待ちください
+                    </p>
+                    <p className="text-xs mt-2 opacity-60" style={{ color: BRAND_GREEN }}>
+                      タップで募集停止
+                    </p>
+                  </button>
+                )}
+
+                {/* クルーを探す / 清掃待ちの場合は専用カード */}
+                {selectedProperty.status !== 'recruiting_crew' &&
+                 selectedProperty.status !== 'cleaning_in_progress' &&
+                 selectedProperty.status !== 'guest_staying' && (
+                  selectedProperty.status === 'cleaning_waiting' ? (
+                    // 清掃待ちステータス: オレンジカードスタイル
+                    <div className="bg-orange-50 rounded-xl p-4 border border-orange-200">
+                      <p className="text-sm font-medium text-orange-700 mb-1 flex items-center gap-1"><StatusIcon type="clock" className="w-4 h-4" /> 清掃待ち</p>
+                      <p className="text-xs text-orange-600 mb-3">
+                        次のチェックイン: {selectedProperty.nextCheckin || '未設定'}
+                      </p>
+                      <button
+                        onClick={async () => {
+                          if (!selectedProperty) return;
+                          setIsSearchingCrew(true);
+                          await new Promise(resolve => setTimeout(resolve, 1000));
+
+                          const cleaningFee = selectedProperty.cleaningFee || 5000;
+                          const marketAvg = Math.round(cleaningFee * 0.85);
+                          const newTask: TaskForMap = {
+                            id: `task-${selectedProperty.id}-${Date.now()}`,
+                            propertyId: selectedProperty.id,
+                            hostId: 'current-host',
+                            propertyName: selectedProperty.name,
+                            address: selectedProperty.address,
+                            geo: selectedProperty.geo,
+                            status: 'open' as const,
+                            pricing: {
+                              model: 'fixed' as const,
+                              amount: cleaningFee,
+                              currency: 'jpy' as const,
+                              estimated_hours: Math.ceil((selectedProperty.rooms || 1) * 0.75 + (selectedProperty.bathrooms || 1) * 0.5),
+                            },
+                            is_emergency: false,
+                            assignedCrewId: null,
+                            matchedAt: null,
+                            scheduledDate: { seconds: Date.now() / 1000 + 86400 } as any,
+                            checkoutTime: selectedProperty.nextCheckin || '11:00',
+                            notes: selectedProperty.description || '',
+                            repostedCount: 0,
+                            createdAt: { seconds: Date.now() / 1000 } as any,
+                            updatedAt: { seconds: Date.now() / 1000 } as any,
+                            marketAverage: marketAvg,
+                            priceRating: getPriceRatingFromAmount(cleaningFee, marketAvg),
+                            rooms: selectedProperty.rooms || 1,
+                            photoUrl: selectedProperty.photoUrl,
+                          };
+
+                          await savePublishedTaskToFirestore(newTask);
+                          await updatePropertyStatusInFirestore(selectedProperty.id, 'recruiting_crew');
+                          setIsSearchingCrew(false);
+                          setShowPublishedModal(true);
+                        }}
+                        disabled={isSearchingCrew}
+                        className="w-full py-3 text-white rounded-xl font-bold shadow-lg transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
+                        style={{ backgroundColor: BRAND_GREEN }}
+                      >
+                        {isSearchingCrew ? (
+                          <>
+                            <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                            </svg>
+                            クルーを探しています...
+                          </>
+                        ) : (
+                          <><StatusIcon type="search" className="w-5 h-5" /> 清掃クルーを探す</>
+                        )}
+                      </button>
+                    </div>
+                  ) : (
+                    // その他ステータス（空室など）: 青ボタン
+                    <button
+                      onClick={async () => {
+                        if (!selectedProperty) return;
+                        setIsSearchingCrew(true);
+                        await new Promise(resolve => setTimeout(resolve, 1000));
+
+                        const cleaningFee = selectedProperty.cleaningFee || 5000;
+                        const marketAvg = Math.round(cleaningFee * 0.85);
+                        const newTask: TaskForMap = {
+                          id: `task-${selectedProperty.id}-${Date.now()}`,
+                          propertyId: selectedProperty.id,
+                          hostId: 'current-host',
+                          propertyName: selectedProperty.name,
+                          address: selectedProperty.address,
+                          geo: selectedProperty.geo,
+                          status: 'open' as const,
+                          pricing: {
+                            model: 'fixed' as const,
+                            amount: cleaningFee,
+                            currency: 'jpy' as const,
+                            estimated_hours: Math.ceil((selectedProperty.rooms || 1) * 0.75 + (selectedProperty.bathrooms || 1) * 0.5),
+                          },
+                          is_emergency: false,
+                          assignedCrewId: null,
+                          matchedAt: null,
+                          scheduledDate: { seconds: Date.now() / 1000 + 86400 } as any,
+                          checkoutTime: '11:00',
+                          notes: selectedProperty.description || '',
+                          repostedCount: 0,
+                          createdAt: { seconds: Date.now() / 1000 } as any,
+                          updatedAt: { seconds: Date.now() / 1000 } as any,
+                          marketAverage: marketAvg,
+                          priceRating: getPriceRatingFromAmount(cleaningFee, marketAvg),
+                          rooms: selectedProperty.rooms || 1,
+                          photoUrl: selectedProperty.photoUrl,
+                        };
+
+                        await savePublishedTaskToFirestore(newTask);
+                        await updatePropertyStatusInFirestore(selectedProperty.id, 'recruiting_crew');
+                        setIsSearchingCrew(false);
+                        setShowPublishedModal(true);
+                      }}
+                      disabled={isSearchingCrew}
+                      className="w-full py-4 text-white rounded-xl font-bold text-lg shadow-lg transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
+                      style={{ backgroundColor: BRAND_GREEN }}
+                    >
+                      {isSearchingCrew ? (
+                        <>
+                          <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                          </svg>
+                          クルーを探しています...
+                        </>
+                      ) : (
+                        <><StatusIcon type="search" className="w-5 h-5" /> クルーを探す</>
+                      )}
+                    </button>
+                  )
+                )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Published Modal */}
+      {showPublishedModal && (
+        <div className="fixed inset-0 bg-black/50 z-[10000] flex items-center justify-center px-4">
+          <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-xl">
+            <div className="p-6 text-center">
+              <div className="w-20 h-20 mx-auto mb-4 rounded-full flex items-center justify-center" style={{ backgroundColor: '#E8F9E8' }}>
+                <StatusIcon type="check" className="w-10 h-10" style={{ color: BRAND_GREEN }} />
+              </div>
+              <h3 className="text-xl font-bold text-gray-800 mb-2">公開されました！</h3>
+              <p className="text-sm text-gray-500 mb-6">
+                清掃クルーがあなたの物件を見つけられるようになりました。<br />
+                マッチングをお待ちください。
+              </p>
+              <button
+                onClick={() => {
+                  setShowPublishedModal(false);
+                  setSelectedProperty(null);
+                }}
+                className="w-full py-3 bg-emerald-500 text-white rounded-xl font-bold text-lg"
+              >
+                OK
+              </button>
             </div>
           </div>
         </div>
@@ -2038,13 +2754,13 @@ export function UnifiedApp() {
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && handleLocationSearch()}
                   placeholder="例: 恩納村、那覇市"
-                  className="flex-1 px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="flex-1 px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   autoFocus
                 />
                 <button
                   onClick={handleLocationSearch}
                   disabled={isSearching || !searchQuery.trim()}
-                  className="px-4 py-3 bg-blue-500 text-white rounded-xl font-medium disabled:opacity-50"
+                  className="px-4 py-3 bg-emerald-500 text-white rounded-xl font-medium disabled:opacity-50"
                 >
                   {isSearching ? '...' : '検索'}
                 </button>

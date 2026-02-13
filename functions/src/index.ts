@@ -17,6 +17,7 @@ import { VertexAI } from '@google-cloud/vertexai';
 initializeApp();
 const db = getFirestore();
 const messaging = getMessaging();
+const admin = require('firebase-admin');
 
 // Define secrets
 const stripeSecretKey = defineSecret('STRIPE_SECRET_KEY');
@@ -178,6 +179,59 @@ export const createStripeAccountLink = onCall(
     } catch (error) {
       console.error('[createStripeAccountLink] Error:', error);
       throw new HttpsError('internal', 'Failed to create account link');
+    }
+  }
+);
+
+/**
+ * LIFF認証からFirebase Authへの認証ブリッジ
+ * LIFFログイン後にこの関数を呼び出してカスタムトークンを取得し、
+ * signInWithCustomTokenでFirebase Authにサインイン
+ */
+export const createFirebaseToken = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{ liffUserId: string; displayName?: string; pictureUrl?: string }>) => {
+    const { liffUserId, displayName, pictureUrl } = request.data;
+
+    if (!liffUserId) {
+      throw new HttpsError('invalid-argument', 'liffUserId is required');
+    }
+
+    try {
+      // ユーザードキュメントを確認/作成
+      const userRef = db.collection('users').doc(liffUserId);
+      const userDoc = await userRef.get();
+
+      if (!userDoc.exists) {
+        // 新規ユーザーの場合、ドキュメントを作成
+        await userRef.set({
+          id: liffUserId,
+          profile: {
+            userId: liffUserId,
+            displayName: displayName || '',
+            pictureUrl: pictureUrl || '',
+          },
+          createdAt: Timestamp.now(),
+          updatedAt: Timestamp.now(),
+        }, { merge: true });
+        console.log(`[createFirebaseToken] Created user document for ${liffUserId}`);
+      } else {
+        // 既存ユーザーの場合、プロフィールを更新
+        await userRef.update({
+          'profile.displayName': displayName || '',
+          'profile.pictureUrl': pictureUrl || '',
+          updatedAt: Timestamp.now(),
+        });
+      }
+
+      // Firebase Auth カスタムトークンを生成
+      const customToken = await admin.auth().createCustomToken(liffUserId);
+
+      console.log(`[createFirebaseToken] Created custom token for ${liffUserId}`);
+      return { token: customToken };
+    } catch (error) {
+      console.error('[createFirebaseToken] Error:', error);
+      throw new HttpsError('internal', 'Failed to create Firebase token');
     }
   }
 );

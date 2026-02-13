@@ -926,6 +926,12 @@ export function UnifiedApp() {
 
   // Firestoreからリアルタイムで物件データを読み込む（リトライ付き）
   useEffect(() => {
+    // 認証完了まで待つ（デモモードは除く）
+    if (!demoMode && userRole === 'host' && !profile?.userId) {
+      console.log('[Firestore] Waiting for authentication before loading properties...');
+      return;
+    }
+
     let unsubscribe: (() => void) | null = null;
     let retryTimeout: NodeJS.Timeout | null = null;
     let retryCount = 0;
@@ -1006,10 +1012,16 @@ export function UnifiedApp() {
       if (unsubscribe) unsubscribe();
       if (retryTimeout) clearTimeout(retryTimeout);
     };
-  }, []);
+  }, [demoMode, userRole, profile?.userId]); // 認証完了時に再実行
 
   // Firestoreからリアルタイムで公開タスクを読み込む（リトライ付き）
   useEffect(() => {
+    // 認証完了まで待つ（デモモードまたはクルーの場合）
+    if (!demoMode && !profile?.userId) {
+      console.log('[Firestore] Waiting for authentication before loading tasks...');
+      return;
+    }
+
     let unsubscribe: (() => void) | null = null;
     let retryTimeout: NodeJS.Timeout | null = null;
     let retryCount = 0;
@@ -1079,7 +1091,7 @@ export function UnifiedApp() {
       if (unsubscribe) unsubscribe();
       if (retryTimeout) clearTimeout(retryTimeout);
     };
-  }, []);
+  }, [demoMode, profile?.userId]); // 認証完了時に再実行
 
   // 位置情報取得
   useEffect(() => {

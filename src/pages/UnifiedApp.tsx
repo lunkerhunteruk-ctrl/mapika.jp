@@ -1390,12 +1390,35 @@ export function UnifiedApp() {
 
   // 最高清掃料物件へジャンプ
   const handleJumpToHighestFeeProperty = useCallback(() => {
-    if (properties.length === 0) return;
+    console.log('[Jump] Button clicked! Properties count:', properties.length);
+
+    if (properties.length === 0) {
+      console.log('[Jump] No properties found');
+      alert('登録されている物件がありません');
+      return;
+    }
+
+    // 清掃料金が設定されている物件のみをフィルター
+    const propertiesWithFee = properties.filter(p => (p.cleaningFee || 0) > 0);
+    console.log('[Jump] Properties with cleaning fee:', propertiesWithFee.length);
+
+    if (propertiesWithFee.length === 0) {
+      console.log('[Jump] No properties with cleaning fee found');
+      // cleaningFeeがない場合は最初の物件に移動
+      const firstProperty = properties[0];
+      console.log('[Jump] Using first property:', firstProperty.name, 'location:', firstProperty.geo);
+      setHostViewMode('properties');
+      setUserLocation({ lat: firstProperty.geo.lat, lng: firstProperty.geo.lng });
+      return;
+    }
 
     // 清掃料金が最も高い物件を見つける
-    const highestProperty = properties.reduce((max, prop) =>
-      (prop.cleaningFee || 0) > (max.cleaningFee || 0) ? prop : max
-    , properties[0]);
+    const highestProperty = propertiesWithFee.reduce((max, prop) => {
+      console.log('[Jump] Checking property:', prop.name, 'cleaningFee:', prop.cleaningFee);
+      return (prop.cleaningFee || 0) > (max.cleaningFee || 0) ? prop : max;
+    }, propertiesWithFee[0]);
+
+    console.log('[Jump] Highest property:', highestProperty.name, 'fee:', highestProperty.cleaningFee, 'location:', highestProperty.geo);
 
     // 物件ビューに切り替えてから位置へマップを移動
     setHostViewMode('properties');

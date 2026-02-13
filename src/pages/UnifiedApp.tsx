@@ -505,6 +505,7 @@ export function UnifiedApp() {
   const [isUserLoggedIn, setIsUserLoggedIn] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [isInLineApp, setIsInLineApp] = useState(false);
+  const [stripeAccountId, setStripeAccountId] = useState<string | null>(null);
 
   // URLからロールを判定
   const detectRoleFromUrl = (): UserRole => {
@@ -625,6 +626,42 @@ export function UnifiedApp() {
       alert('[ERROR] Firebase認証失敗\n\nエラー: ' + (error?.message || 'Unknown error') + '\n\nコード: ' + (error?.code || 'none'));
     }
   }, []);
+
+  // Stripe アカウント ID を取得・更新
+  useEffect(() => {
+    if (!profile?.userId) return;
+
+    const fetchStripeAccount = async () => {
+      try {
+        const { getDoc } = await import('firebase/firestore');
+        const userDocRef = doc(db, 'users', profile.userId);
+        const userDoc = await getDoc(userDocRef);
+
+        if (userDoc.exists()) {
+          const userData = userDoc.data();
+          if (userData?.stripeAccountId) {
+            setStripeAccountId(userData.stripeAccountId);
+            console.log('[Stripe] Account ID loaded:', userData.stripeAccountId);
+          }
+        }
+      } catch (error) {
+        console.error('[Stripe] Failed to fetch account ID:', error);
+      }
+    };
+
+    fetchStripeAccount();
+
+    // URL パラメータで onboarding=complete をチェック
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('onboarding') === 'complete') {
+      console.log('[Stripe] Onboarding complete, refreshing account status...');
+      // URL をクリーンアップ
+      window.history.replaceState({}, '', window.location.pathname);
+      // アカウント ID を再取得
+      setTimeout(fetchStripeAccount, 1000);
+      alert('✅ Stripe 登録が完了しました！案件に応募できます。');
+    }
+  }, [profile?.userId]);
 
   // 手動で物件データを再読み込み
   const handleRefreshProperties = useCallback(async () => {
@@ -2316,6 +2353,7 @@ export function UnifiedApp() {
         onApply={handleApply}
         currentUserId={profile?.userId}
         userRole={userRole || 'crew'}
+        stripeAccountId={stripeAccountId}
         onStartWork={handleStartWork}
       />
 

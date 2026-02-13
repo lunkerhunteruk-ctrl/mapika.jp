@@ -1866,7 +1866,7 @@ export function UnifiedApp() {
                         setSelectedProperty(property);
                       }
                     }}
-                    className={`rounded-xl border-2 overflow-hidden cursor-pointer active:scale-[0.98] transition-transform ${config.bgColor} ${config.borderColor} ${config.animate ? 'animate-pulse-slow' : ''} ${isSelected ? 'ring-2 ring-red-500 ring-offset-2' : ''}`}
+                    className={`rounded-xl border-2 overflow-hidden cursor-pointer active:scale-[0.98] transition-transform ${config.bgColor} ${config.borderColor} ${config.animate ? 'animate-border-pulse' : ''} ${isSelected ? 'ring-2 ring-red-500 ring-offset-2' : ''}`}
                   >
                     {/* 物件写真プレビュー */}
                     {property.photoUrl && (
@@ -1909,7 +1909,7 @@ export function UnifiedApp() {
                           <p className="text-xs text-gray-500">{property.address}</p>
                         </div>
                       </div>
-                      <span className={`px-2 py-1 rounded-full text-xs font-medium ${config.bgColor} ${config.color} border ${config.borderColor} flex items-center gap-1`}>
+                      <span className={`px-2 py-1 rounded-full text-xs font-medium ${config.bgColor} ${config.color} border ${config.borderColor} flex items-center gap-1 ${config.animate ? 'animate-pulse-slow' : ''}`}>
                         <StatusIcon type={config.iconType} className="w-3 h-3" /> {config.label}
                       </span>
                     </div>

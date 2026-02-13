@@ -74,7 +74,7 @@ export function TaskCreateForm({ properties, onSubmit, onCancel }: TaskCreateFor
         <select
           value={propertyId}
           onChange={(e) => setPropertyId(e.target.value)}
-          className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
+          className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#00BF00]"
         >
           {properties.length === 0 ? (
             <option value="">物件を先に登録してください</option>
@@ -99,7 +99,7 @@ export function TaskCreateForm({ properties, onSubmit, onCancel }: TaskCreateFor
             value={scheduledDate}
             onChange={(e) => setScheduledDate(e.target.value)}
             min={new Date().toISOString().split('T')[0]}
-            className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
+            className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#00BF00]"
           />
         </div>
         <div>
@@ -109,7 +109,7 @@ export function TaskCreateForm({ properties, onSubmit, onCancel }: TaskCreateFor
           <select
             value={checkoutTime}
             onChange={(e) => setCheckoutTime(e.target.value)}
-            className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
+            className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#00BF00]"
           >
             {['09:00', '10:00', '11:00', '12:00', '13:00', '14:00'].map((time) => (
               <option key={time} value={time}>{time}</option>
@@ -134,8 +134,9 @@ export function TaskCreateForm({ properties, onSubmit, onCancel }: TaskCreateFor
             {isEmergency && <span className="text-white text-sm">✓</span>}
           </div>
           <div>
-            <p className={`font-medium ${isEmergency ? 'text-red-700' : 'text-gray-700'}`}>
-              🚨 緊急案件として募集
+            <p className={`font-medium ${isEmergency ? 'text-red-700' : 'text-gray-700'} flex items-center gap-1`}>
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              緊急案件として募集
             </p>
             <p className="text-xs text-gray-500">
               地図上で赤く点滅し、優先的に表示されます
@@ -200,7 +201,7 @@ export function TaskCreateForm({ properties, onSubmit, onCancel }: TaskCreateFor
             onChange={(e) => setAmount(Number(e.target.value))}
             min={1000}
             step={500}
-            className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
+            className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#00BF00]"
           />
           <span className="text-gray-500">
             {pricingModel === 'hourly' ? '/時間' : ''}
@@ -221,7 +222,7 @@ export function TaskCreateForm({ properties, onSubmit, onCancel }: TaskCreateFor
             min={0.5}
             max={8}
             step={0.5}
-            className="w-24 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
+            className="w-24 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#00BF00]"
           />
           <span className="text-gray-600">時間</span>
           <span className="text-gray-400 text-sm ml-2">
@@ -241,7 +242,7 @@ export function TaskCreateForm({ properties, onSubmit, onCancel }: TaskCreateFor
               type="checkbox"
               checked={needsRestock}
               onChange={(e) => setNeedsRestock(e.target.checked)}
-              className="w-5 h-5 rounded text-emerald-500 focus:ring-emerald-500"
+              className="w-5 h-5 rounded text-emerald-500 focus:ring-[#00BF00]"
             />
             <div>
               <p className="text-gray-700">📦 消耗品補充</p>
@@ -253,7 +254,7 @@ export function TaskCreateForm({ properties, onSubmit, onCancel }: TaskCreateFor
               type="checkbox"
               checked={needsEmergencyResponse}
               onChange={(e) => setNeedsEmergencyResponse(e.target.checked)}
-              className="w-5 h-5 rounded text-emerald-500 focus:ring-emerald-500"
+              className="w-5 h-5 rounded text-emerald-500 focus:ring-[#00BF00]"
             />
             <div>
               <p className="text-gray-700">🚗 緊急駆けつけ対応</p>
@@ -273,7 +274,7 @@ export function TaskCreateForm({ properties, onSubmit, onCancel }: TaskCreateFor
           onChange={(e) => setNotes(e.target.value)}
           rows={3}
           placeholder="鍵の場所、特別な清掃指示など"
-          className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 resize-none"
+          className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#00BF00] resize-none"
         />
       </div>
 

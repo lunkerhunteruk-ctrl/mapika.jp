@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Drawer } from './ui/Drawer';
 import { PRICING_MODEL_LABELS, TASK_STATUS_LABELS } from '@/lib/constants';
-import { cancelTask, matchTask } from '@/lib/functions';
+import { cancelTask, matchTask, createStripeAccount, createStripeAccountLink } from '@/lib/functions';
 import {
   PriceRatingCard,
   type PriceRatingLevel,
@@ -47,6 +47,8 @@ export function TaskDetailDrawer({
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
+  const [showStripeOnboarding, setShowStripeOnboarding] = useState(false);
+  const [isStartingStripe, setIsStartingStripe] = useState(false);
 
   if (!task) return null;
 
@@ -76,7 +78,7 @@ export function TaskDetailDrawer({
 
     // Stripeアカウントチェック
     if (!stripeAccountId) {
-      alert('報酬受取の設定が完了していません。マイページから設定してください。');
+      setShowStripeOnboarding(true);
       return;
     }
 
@@ -216,7 +218,7 @@ export function TaskDetailDrawer({
           </div>
         )}
 
-        <div className="px-4 pb-4 space-y-4">
+        <div className="px-4 pb-32 space-y-4">
         {/* Emergency Badge */}
         {task.is_emergency && (
           <div className="bg-red-50 border border-red-200 rounded-lg p-3 flex items-center gap-2 animate-pulse">
@@ -242,7 +244,7 @@ export function TaskDetailDrawer({
         )}
 
         {/* Price Section */}
-        <div className="bg-gradient-to-r from-blue-500 to-blue-600 rounded-xl p-4 text-white">
+        <div className="bg-gradient-to-r from-emerald-500 to-emerald-600 rounded-xl p-4 text-white">
           <p className="text-sm opacity-80">報酬</p>
           <div className="flex items-baseline gap-2">
             <span className="text-3xl font-bold">
@@ -347,7 +349,7 @@ export function TaskDetailDrawer({
           {task.status === 'matched' && isAssignedCrew && userRole === 'crew' && onStartWork && (
             <button
               onClick={() => onStartWork(task)}
-              className="w-full py-4 rounded-xl font-bold text-white text-lg bg-gradient-to-r from-[#00BF00] to-teal-500 hover:from-[#00A000] hover:to-teal-600 transition-all active:scale-98 shadow-lg"
+              className="w-full py-4 rounded-xl font-bold text-white text-lg bg-gradient-to-r from-[#00BF00] to-emerald-600 hover:from-[#00A000] hover:to-emerald-700 transition-all active:scale-98 shadow-lg"
             >
               <span className="flex items-center justify-center gap-2">
                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707"/><circle cx="12" cy="12" r="4"/></svg>
@@ -414,7 +416,7 @@ export function TaskDetailDrawer({
 
           {/* Chat Button (Matched/In Progress) */}
           {['matched', 'in_progress'].includes(task.status) && (isAssignedCrew || isHost) && (
-            <button className="w-full py-3 bg-blue-50 text-blue-600 rounded-xl font-medium flex items-center justify-center gap-2">
+            <button className="w-full py-3 bg-emerald-50 text-emerald-600 rounded-xl font-medium flex items-center justify-center gap-2">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>
               チャットを開く
             </button>
@@ -435,6 +437,126 @@ export function TaskDetailDrawer({
         </div>
         </div>
       </div>
+
+      {/* Stripe Onboarding Modal */}
+      {showStripeOnboarding && (
+        <div className="fixed inset-0 bg-black/60 z-[10000] flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-xl animate-slide-up">
+            {/* Header */}
+            <div className="bg-gradient-to-r from-[#00BF00] to-[#00A000] p-4 text-white relative">
+              <button
+                onClick={() => setShowStripeOnboarding(false)}
+                className="absolute top-3 right-3 text-white/80 hover:text-white text-2xl"
+              >
+                ×
+              </button>
+              <h2 className="text-xl font-bold pr-8">💰 報酬受取設定</h2>
+            </div>
+
+            {/* Content */}
+            <div className="p-4 space-y-3">
+              {/* Quick Setup Badge */}
+              <div className="bg-yellow-50 border-2 border-yellow-400 rounded-lg p-3 text-center">
+                <p className="text-xl font-bold text-yellow-600">⚡️ たった3分で完了！</p>
+                <p className="text-xs text-yellow-700">銀行口座情報だけ</p>
+              </div>
+
+              {/* Benefits */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-6 h-6 rounded-full bg-green-100 flex items-center justify-center flex-shrink-0">
+                    <span className="text-green-600 text-sm">✓</span>
+                  </div>
+                  <p className="text-sm text-gray-700">即日入金・自動振込</p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="w-6 h-6 rounded-full bg-green-100 flex items-center justify-center flex-shrink-0">
+                    <span className="text-green-600 text-sm">✓</span>
+                  </div>
+                  <p className="text-sm text-gray-700">安全なStripe決済</p>
+                </div>
+              </div>
+
+              {/* Expected Earnings */}
+              <div className="bg-gradient-to-br from-green-50 to-emerald-50 rounded-lg p-3 border border-green-200">
+                <p className="text-xs text-gray-600 mb-1">この案件の受取予定額</p>
+                <p className="text-2xl font-bold text-[#00BF00]">
+                  ¥{crewPayout.toLocaleString()}
+                </p>
+              </div>
+
+              {/* CTA Buttons */}
+              <div className="space-y-2">
+                <button
+                  onClick={async () => {
+                    if (!currentUserId) {
+                      alert('ユーザー情報が取得できません。ログインしてください。');
+                      return;
+                    }
+
+                    setIsStartingStripe(true);
+                    try {
+                      // Firebase Auth の状態を確認
+                      const { auth } = await import('@/lib/firebase');
+                      const currentUser = auth.currentUser;
+
+                      console.log('[Stripe] Firebase Auth currentUser:', currentUser?.uid);
+                      console.log('[Stripe] LIFF currentUserId:', currentUserId);
+
+                      if (!currentUser) {
+                        throw new Error('Firebase認証が完了していません。ページを再読み込みしてもう一度お試しください。');
+                      }
+
+                      if (currentUser.uid !== currentUserId) {
+                        console.warn('[Stripe] User ID mismatch! Firebase:', currentUser.uid, 'LIFF:', currentUserId);
+                      }
+
+                      console.log('[Stripe] Creating account for user:', currentUserId);
+
+                      // Stripe Connectアカウント作成
+                      const accountResult = await createStripeAccount(
+                        currentUserId,
+                        `user_${currentUserId}@mapika.jp`
+                      );
+
+                      console.log('[Stripe] Account created:', accountResult.accountId);
+
+                      // オンボーディングリンク作成
+                      const linkResult = await createStripeAccountLink(
+                        accountResult.accountId,
+                        `${window.location.origin}/?onboarding=complete`,
+                        `${window.location.origin}/?onboarding=refresh`
+                      );
+
+                      console.log('[Stripe] Redirecting to:', linkResult.url);
+
+                      // Stripeオンボーディングページにリダイレクト
+                      window.location.href = linkResult.url;
+                    } catch (error: any) {
+                      console.error('[Stripe] Onboarding error:', error);
+                      const errorMessage = error?.message || 'Unknown error';
+                      alert(`Stripe設定の開始に失敗しました。\n\nエラー: ${errorMessage}\n\nもう一度お試しください。`);
+                      setIsStartingStripe(false);
+                    }
+                  }}
+                  disabled={isStartingStripe}
+                  className="w-full py-3 bg-gradient-to-r from-[#00BF00] to-[#00A000] text-white rounded-xl font-bold shadow-lg hover:shadow-xl transition-all active:scale-[0.98] disabled:opacity-50"
+                >
+                  {isStartingStripe ? '準備中...' : '🚀 今すぐ3分で設定する'}
+                </button>
+
+                <button
+                  onClick={() => setShowStripeOnboarding(false)}
+                  className="w-full py-2 text-gray-500 text-sm"
+                >
+                  あとで設定する
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </Drawer>
   );
 }

@@ -10,6 +10,7 @@ import { defineSecret } from 'firebase-functions/params';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
+import { getAuth } from 'firebase-admin/auth';
 import Stripe from 'stripe';
 import { VertexAI } from '@google-cloud/vertexai';
 
@@ -17,7 +18,7 @@ import { VertexAI } from '@google-cloud/vertexai';
 initializeApp();
 const db = getFirestore();
 const messaging = getMessaging();
-const admin = require('firebase-admin');
+const adminAuth = getAuth();
 
 // Define secrets
 const stripeSecretKey = defineSecret('STRIPE_SECRET_KEY');
@@ -225,7 +226,7 @@ export const createFirebaseToken = onCall(
       }
 
       // Firebase Auth カスタムトークンを生成
-      const customToken = await admin.auth().createCustomToken(liffUserId);
+      const customToken = await adminAuth.createCustomToken(liffUserId);
 
       console.log(`[createFirebaseToken] Created custom token for ${liffUserId}`);
       return { token: customToken };

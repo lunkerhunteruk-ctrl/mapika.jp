@@ -97,7 +97,7 @@ export function PriceAnalyzer({ hostId, onClose }: PriceAnalyzerProps) {
     <div className="fixed inset-0 bg-black/50 z-50 flex items-end sm:items-center justify-center">
       <div className="bg-white w-full sm:max-w-lg sm:rounded-xl max-h-[90vh] overflow-hidden flex flex-col">
         {/* Header */}
-        <div className="px-4 py-3 border-b flex items-center justify-between bg-gradient-to-r from-emerald-500 to-teal-500 text-white">
+        <div className="px-4 py-3 border-b flex items-center justify-between bg-gradient-to-r from-emerald-500 to-emerald-600 text-white">
           <h2 className="font-bold text-lg">📊 清掃相場診断</h2>
           <button onClick={onClose} className="text-white/80 hover:text-white text-2xl">
             ×
@@ -195,7 +195,7 @@ export function PriceAnalyzer({ hostId, onClose }: PriceAnalyzerProps) {
                 </div>
 
                 {/* AI分析結果 */}
-                <div className="bg-gradient-to-r from-emerald-50 to-teal-50 rounded-xl p-4">
+                <div className="bg-gradient-to-r from-emerald-50 to-emerald-100 rounded-xl p-4">
                   <div className="flex items-center gap-2 mb-3">
                     <span className="text-2xl">🤖</span>
                     <span className="font-bold text-emerald-700">AI相場診断</span>
@@ -244,16 +244,16 @@ export function PriceAnalyzer({ hostId, onClose }: PriceAnalyzerProps) {
 
                 {/* エリア相場 */}
                 {selectedProperty.areaStats && selectedProperty.areaStats.count > 0 && (
-                  <div className="bg-blue-50 rounded-xl p-4">
+                  <div className="bg-emerald-50 rounded-xl p-4">
                     <div className="flex items-center justify-between mb-2">
                       <div className="flex items-center gap-2">
                         <span className="text-xl">📈</span>
-                        <span className="font-bold text-blue-700">エリア相場（直近30日）</span>
+                        <span className="font-bold text-emerald-700">エリア相場（直近30日）</span>
                       </div>
                       <button
                         onClick={() => handleRefresh(selectedProperty)}
                         disabled={isRefreshing}
-                        className="text-blue-500 text-sm hover:underline disabled:opacity-50"
+                        className="text-emerald-500 text-sm hover:underline disabled:opacity-50"
                       >
                         {isRefreshing ? '更新中...' : '🔄 更新'}
                       </button>
@@ -261,24 +261,24 @@ export function PriceAnalyzer({ hostId, onClose }: PriceAnalyzerProps) {
                     <div className="grid grid-cols-3 gap-2 text-center">
                       <div>
                         <p className="text-xs text-gray-500">最低</p>
-                        <p className="font-bold text-blue-600">
+                        <p className="font-bold text-emerald-600">
                           ¥{selectedProperty.areaStats.min.toLocaleString()}
                         </p>
                       </div>
                       <div>
                         <p className="text-xs text-gray-500">平均</p>
-                        <p className="font-bold text-blue-700 text-lg">
+                        <p className="font-bold text-emerald-700 text-lg">
                           ¥{selectedProperty.areaStats.avg.toLocaleString()}
                         </p>
                       </div>
                       <div>
                         <p className="text-xs text-gray-500">最高</p>
-                        <p className="font-bold text-blue-600">
+                        <p className="font-bold text-emerald-600">
                           ¥{selectedProperty.areaStats.max.toLocaleString()}
                         </p>
                       </div>
                     </div>
-                    <p className="text-xs text-blue-500 text-center mt-2">
+                    <p className="text-xs text-emerald-500 text-center mt-2">
                       {selectedProperty.areaStats.count}件の実績データ
                     </p>
                   </div>

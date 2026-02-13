@@ -408,7 +408,7 @@ export function HostApp() {
             {/* Price Analyzer Banner */}
             <button
               onClick={() => setShowPriceAnalyzer(true)}
-              className="w-full bg-gradient-to-r from-emerald-500 to-teal-500 rounded-xl p-4 shadow-sm text-white text-left hover:opacity-95 transition-opacity"
+              className="w-full bg-gradient-to-r from-emerald-500 to-emerald-600 rounded-xl p-4 shadow-sm text-white text-left hover:opacity-95 transition-opacity"
             >
               <div className="flex items-center justify-between">
                 <div>

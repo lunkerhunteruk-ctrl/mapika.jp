@@ -226,6 +226,14 @@ export interface TaskForMap extends Omit<Task, 'geo'> {
   marketAverage?: number;
   /** 報酬魅力度 1-5（オプション、marketAverageから計算） */
   priceRating?: 1 | 2 | 3 | 4 | 5;
+  /** 物件名（表示用） */
+  propertyName?: string;
+  /** 住所（表示用） */
+  address?: string;
+  /** 部屋数（表示用） */
+  rooms?: number;
+  /** 写真URL（表示用） */
+  photoUrl?: string;
 }
 
 /** Firestore Converter用の型 */

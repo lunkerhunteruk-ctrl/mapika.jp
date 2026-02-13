@@ -298,9 +298,9 @@ export function PhotoUploader({
     const status = getCategoryStatus(category);
     const baseColors: Record<string, { active: string; inactive: string; complete: string }> = {
       blue: {
-        active: 'bg-blue-100 text-blue-700 border-blue-400',
+        active: 'bg-emerald-100 text-emerald-700 border-emerald-400',
         inactive: 'bg-gray-50 text-gray-500 border-transparent',
-        complete: 'bg-blue-500 text-white border-blue-500',
+        complete: 'bg-emerald-500 text-white border-emerald-500',
       },
       purple: {
         active: 'bg-purple-100 text-purple-700 border-purple-400',
@@ -313,9 +313,9 @@ export function PhotoUploader({
         complete: 'bg-emerald-500 text-white border-emerald-500',
       },
       cyan: {
-        active: 'bg-cyan-100 text-cyan-700 border-cyan-400',
+        active: 'bg-emerald-100 text-emerald-700 border-emerald-400',
         inactive: 'bg-gray-50 text-gray-500 border-transparent',
-        complete: 'bg-cyan-500 text-white border-cyan-500',
+        complete: 'bg-emerald-600 text-white border-emerald-600',
       },
       yellow: {
         active: 'bg-yellow-100 text-yellow-700 border-yellow-400',
@@ -396,10 +396,10 @@ export function PhotoUploader({
         disabled={isProcessing || photos.length >= maxPhotos}
         className={`
           w-full py-8 rounded-2xl text-center transition-all active:scale-95
-          ${activeCategory === 'bathroom' ? 'bg-blue-500 hover:bg-blue-600' : ''}
-          ${activeCategory === 'bed' ? 'bg-purple-500 hover:bg-purple-600' : ''}
+          ${activeCategory === 'bathroom' ? 'bg-emerald-500 hover:bg-emerald-600' : ''}
+          ${activeCategory === 'bed' ? 'bg-emerald-600 hover:bg-emerald-700' : ''}
           ${activeCategory === 'kitchen_living' ? 'bg-emerald-500 hover:bg-emerald-600' : ''}
-          ${activeCategory === 'amenity' ? 'bg-cyan-500 hover:bg-cyan-600' : ''}
+          ${activeCategory === 'amenity' ? 'bg-emerald-600 hover:bg-emerald-700' : ''}
           ${activeCategory === 'issue' ? 'bg-yellow-500 hover:bg-yellow-600' : ''}
           ${isProcessing ? 'opacity-50' : ''}
           text-white shadow-lg

@@ -103,8 +103,8 @@ const createPropertyIcon = (property: PropertyForMap) => {
     borderColor = '#EA580C';
     icon = SVG_ICONS.clock;
   } else if (property.status === 'cleaning_in_progress') {
-    color = '#3B82F6'; // blue
-    borderColor = '#2563EB';
+    color = '#00BF00'; // brand green
+    borderColor = '#00A000';
     icon = SVG_ICONS.sparkle;
     animation = 'animation: pulse-cleaning 2.5s ease-in-out infinite;';
   } else if (property.status === 'cleaning_done') {
@@ -116,8 +116,8 @@ const createPropertyIcon = (property: PropertyForMap) => {
     borderColor = '#DB2777';
     icon = SVG_ICONS.bed;
   } else if (property.status === 'recruiting_crew') {
-    color = '#06B6D4'; // cyan
-    borderColor = '#0891B2';
+    color = '#00BF00'; // brand green
+    borderColor = '#00A000';
     icon = SVG_ICONS.search;
     animation = 'animation: pulse-recruiting 3s ease-in-out infinite;';
   }

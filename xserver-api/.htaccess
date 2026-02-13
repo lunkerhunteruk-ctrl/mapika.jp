@@ -1,9 +1,4 @@
-# Mapika Images API - .htaccess
-
-# PHP設定
-php_value upload_max_filesize 10M
-php_value post_max_size 12M
-php_value max_execution_time 60
+# Mapika API - .htaccess
 
 # ディレクトリリスティング無効
 Options -Indexes
@@ -13,14 +8,4 @@ Options -Indexes
     <If "%{REQUEST_URI} =~ m#^/uploads/#">
         Require all denied
     </If>
-</FilesMatch>
-
-# 画像ファイルのキャッシュ設定
-<FilesMatch "\.(jpg|jpeg|png|gif|webp)$">
-    Header set Cache-Control "public, max-age=31536000"
-</FilesMatch>
-
-# CORS設定（画像ファイル用）
-<FilesMatch "\.(jpg|jpeg|png|gif|webp)$">
-    Header set Access-Control-Allow-Origin "https://mapika.jp"
 </FilesMatch>

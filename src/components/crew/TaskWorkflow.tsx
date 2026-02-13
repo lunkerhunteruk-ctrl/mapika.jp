@@ -105,7 +105,7 @@ export function TaskWorkflow({
               transition-all active:scale-95 shadow-xl
               ${isStarting
                 ? 'bg-gray-400'
-                : 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600'
+                : 'bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-600 hover:to-emerald-700'
               }
             `}
           >

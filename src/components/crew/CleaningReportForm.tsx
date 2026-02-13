@@ -101,16 +101,16 @@ export function CleaningReportForm({ task, userId, onSubmit, onCancel, isSubmitt
               key={s}
               className={`flex-1 h-1.5 rounded-full transition-colors ${
                 (['checklist', 'photos', 'confirm'] as Step[]).indexOf(step) >= i
-                  ? 'bg-blue-500'
+                  ? 'bg-emerald-500'
                   : 'bg-gray-200'
               }`}
             />
           ))}
         </div>
         <div className="flex justify-between mt-2 text-xs text-gray-500">
-          <span className={step === 'checklist' ? 'text-blue-600 font-bold' : ''}>チェックリスト</span>
-          <span className={step === 'photos' ? 'text-blue-600 font-bold' : ''}>写真撮影</span>
-          <span className={step === 'confirm' ? 'text-blue-600 font-bold' : ''}>確認・送信</span>
+          <span className={step === 'checklist' ? 'text-emerald-600 font-bold' : ''}>チェックリスト</span>
+          <span className={step === 'photos' ? 'text-emerald-600 font-bold' : ''}>写真撮影</span>
+          <span className={step === 'confirm' ? 'text-emerald-600 font-bold' : ''}>確認・送信</span>
         </div>
       </header>
 
@@ -121,7 +121,7 @@ export function CleaningReportForm({ task, userId, onSubmit, onCancel, isSubmitt
             <p className="text-sm text-gray-500">作業時間</p>
             <p className="font-medium text-gray-800">
               {formatTime(startTime)} - {formatTime(endTime)}
-              <span className="text-blue-500 ml-2">
+              <span className="text-emerald-500 ml-2">
                 ({formatDuration(startTime, endTime)})
               </span>
             </p>
@@ -177,7 +177,7 @@ export function CleaningReportForm({ task, userId, onSubmit, onCancel, isSubmitt
                 disabled={!photoRequirementsMet}
                 className={`flex-1 py-3 font-bold rounded-xl transition-all ${
                   photoRequirementsMet
-                    ? 'bg-blue-500 text-white'
+                    ? 'bg-emerald-500 text-white'
                     : 'bg-gray-200 text-gray-400 cursor-not-allowed'
                 }`}
               >
@@ -194,12 +194,12 @@ export function CleaningReportForm({ task, userId, onSubmit, onCancel, isSubmitt
             </h2>
 
             {/* AI判定の説明 */}
-            <div className="bg-blue-50 rounded-xl p-4 border border-blue-200">
+            <div className="bg-emerald-50 rounded-xl p-4 border border-emerald-200">
               <div className="flex items-start gap-3">
                 <span className="text-2xl">🤖</span>
                 <div>
-                  <p className="font-bold text-blue-800">AI品質チェック</p>
-                  <p className="text-sm text-blue-600 mt-1">
+                  <p className="font-bold text-emerald-800">AI品質チェック</p>
+                  <p className="text-sm text-emerald-600 mt-1">
                     送信後、AIが清掃品質を自動判定します。
                     問題がなければ自動承認され、報酬が確定します。
                   </p>
@@ -219,25 +219,25 @@ export function CleaningReportForm({ task, userId, onSubmit, onCancel, isSubmitt
               <div>
                 <p className="text-sm text-gray-500 mb-2">撮影写真</p>
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="bg-blue-50 rounded-lg p-2 text-center">
+                  <div className="bg-emerald-50 rounded-lg p-2 text-center">
                     <span className="text-lg">🚿</span>
                     <p className="text-xs text-gray-600">トイレ・水回り</p>
-                    <p className="font-bold text-blue-600">{photoCounts.bathroom}枚</p>
+                    <p className="font-bold text-emerald-600">{photoCounts.bathroom}枚</p>
                   </div>
-                  <div className="bg-purple-50 rounded-lg p-2 text-center">
+                  <div className="bg-emerald-50 rounded-lg p-2 text-center">
                     <span className="text-lg">🛏️</span>
                     <p className="text-xs text-gray-600">ベッドメイキング</p>
-                    <p className="font-bold text-purple-600">{photoCounts.bed}枚</p>
+                    <p className="font-bold text-emerald-600">{photoCounts.bed}枚</p>
                   </div>
                   <div className="bg-emerald-50 rounded-lg p-2 text-center">
                     <span className="text-lg">🍳</span>
                     <p className="text-xs text-gray-600">キッチン・リビング</p>
                     <p className="font-bold text-emerald-600">{photoCounts.kitchen}枚</p>
                   </div>
-                  <div className="bg-cyan-50 rounded-lg p-2 text-center">
+                  <div className="bg-emerald-50 rounded-lg p-2 text-center">
                     <span className="text-lg">🧴</span>
                     <p className="text-xs text-gray-600">アメニティ</p>
-                    <p className="font-bold text-cyan-600">{photoCounts.amenity}枚</p>
+                    <p className="font-bold text-emerald-600">{photoCounts.amenity}枚</p>
                   </div>
                   {photoCounts.issue > 0 && (
                     <div className="bg-yellow-50 rounded-lg p-2 text-center">

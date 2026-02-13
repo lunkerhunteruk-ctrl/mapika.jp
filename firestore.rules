@@ -72,5 +72,19 @@ service cloud.firestore {
         && request.resource.data.senderId == request.auth.uid;
       allow update, delete: if false;
     }
+
+    // Registered Properties Collection (Airbnb物件登録)
+    // TODO: 本番では認証を必須にする
+    match /registeredProperties/{propertyId} {
+      allow read: if true;  // 誰でも閲覧可能
+      allow write: if true; // 開発中は誰でも書き込み可能
+    }
+
+    // Published Tasks Collection (クルー募集タスク)
+    // TODO: 本番では認証を必須にする
+    match /publishedTasks/{taskId} {
+      allow read: if true;  // 誰でも閲覧可能（クルーが案件を見る）
+      allow write: if true; // 開発中は誰でも書き込み可能
+    }
   }
 }

@@ -45,7 +45,7 @@ function getMarkerStyle(priceRating: number, isEmergency: boolean) {
     case 4: // 好条件
       return {
         size: 'w-11 h-11',
-        bgColor: 'bg-gradient-to-br from-emerald-400 to-teal-500',
+        bgColor: 'bg-gradient-to-br from-emerald-400 to-emerald-600',
         textSize: 'text-lg',
         icon: '✨',
         badgeBg: 'bg-emerald-600 text-white',
@@ -59,10 +59,10 @@ function getMarkerStyle(priceRating: number, isEmergency: boolean) {
     case 3: // 適正価格
       return {
         size: 'w-10 h-10',
-        bgColor: 'bg-blue-500',
+        bgColor: 'bg-emerald-500',
         textSize: 'text-lg',
         icon: '🧹',
-        badgeBg: 'bg-white text-blue-600',
+        badgeBg: 'bg-white text-emerald-600',
         pulse: false,
         pulseColor: '',
         ring: false,
@@ -179,9 +179,9 @@ export function CurrentLocationMarker({ position }: { position: { lat: number; l
     <AdvancedMarker position={position}>
       <div className="relative">
         {/* Outer pulse */}
-        <div className="absolute inset-0 w-6 h-6 bg-blue-400 rounded-full animate-ping opacity-50" />
+        <div className="absolute inset-0 w-6 h-6 bg-emerald-400 rounded-full animate-ping opacity-50" />
         {/* Inner dot */}
-        <div className="relative w-6 h-6 bg-blue-500 border-3 border-white rounded-full shadow-lg" />
+        <div className="relative w-6 h-6 bg-emerald-500 border-3 border-white rounded-full shadow-lg" />
       </div>
     </AdvancedMarker>
   );

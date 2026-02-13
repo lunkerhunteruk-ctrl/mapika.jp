@@ -7,10 +7,24 @@ export default {
   theme: {
     extend: {
       colors: {
+        // Override emerald to use Mapika brand green
+        emerald: {
+          50: '#E8F9E8',
+          100: '#D1F3D1',
+          200: '#A3E7A3',
+          300: '#75DB75',
+          400: '#47CF47',
+          500: '#00BF00',  // Brand green
+          600: '#00A000',  // Darker brand green
+          700: '#008000',
+          800: '#006000',
+          900: '#004000',
+          950: '#002000',
+        },
         // Mapika Brand Colors
         mapika: {
-          primary: '#3B82F6',    // Blue-500
-          secondary: '#10B981',  // Emerald-500
+          primary: '#00BF00',    // Brand green
+          secondary: '#00A000',  // Darker brand green
           emergency: '#EF4444',  // Red-500
           dark: '#1F2937',       // Gray-800
         }
@@ -21,6 +35,7 @@ export default {
         'cleaning-progress': 'cleaning-progress 2s ease-in-out infinite',
         'glow-gold': 'glow-gold 2s ease-in-out infinite',
         'bounce-subtle': 'bounce-subtle 2s ease-in-out infinite',
+        'slide-up': 'slide-up 0.3s ease-out',
       },
       keyframes: {
         'pulse-emergency': {
@@ -71,6 +86,16 @@ export default {
           },
           '50%': {
             transform: 'translateY(-3px)',
+          },
+        },
+        'slide-up': {
+          '0%': {
+            transform: 'translateY(100%)',
+            opacity: '0',
+          },
+          '100%': {
+            transform: 'translateY(0)',
+            opacity: '1',
           },
         },
       },

@@ -32,11 +32,21 @@ body,
 #root {
   height: 100%;
   width: 100%;
+  overflow: hidden;
+  position: fixed;
+  inset: 0;
 }
 
 /* Prevent overscroll bounce on iOS */
 body {
   overscroll-behavior: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Prevent pull-to-refresh and viewport shifting */
+html {
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
 }
 
 /* Hide scrollbar but keep functionality */

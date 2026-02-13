@@ -579,18 +579,10 @@ export function UnifiedApp() {
   // Firebase Authヘルパー - LIFF認証後にカスタムトークンでサインイン
   const signInWithLiffProfile = useCallback(async (userProfile: UserProfile) => {
     try {
-      alert('[DEBUG] Firebase Auth 開始: ' + userProfile.userId);
       console.log('[Firebase Auth] Creating custom token for LIFF user:', userProfile.userId);
-      console.log('[Firebase Auth] Profile:', {
-        userId: userProfile.userId,
-        displayName: userProfile.displayName,
-      });
 
       const functions = getFunctions(undefined, 'asia-northeast1');
       const createFirebaseToken = httpsCallable(functions, 'createFirebaseToken');
-
-      console.log('[Firebase Auth] Calling createFirebaseToken...');
-      alert('[DEBUG] createFirebaseToken 呼び出し中...');
 
       const result = await createFirebaseToken({
         liffUserId: userProfile.userId,
@@ -598,32 +590,22 @@ export function UnifiedApp() {
         pictureUrl: userProfile.pictureUrl,
       });
 
-      console.log('[Firebase Auth] Function result:', result);
       const token = (result.data as { token: string }).token;
 
       if (!token) {
         throw new Error('Custom token is empty');
       }
 
-      alert('[DEBUG] カスタムトークン取得成功');
       console.log('[Firebase Auth] Custom token received, signing in...');
-      const userCredential = await signInWithCustomToken(auth, token);
-      console.log('[Firebase Auth] Successfully signed in! UID:', userCredential.user.uid);
-
-      alert('[DEBUG] Firebase Auth サインイン成功: ' + userCredential.user.uid);
+      await signInWithCustomToken(auth, token);
+      console.log('[Firebase Auth] Successfully signed in!');
 
       // 認証状態が反映されるまで少し待つ
       await new Promise(resolve => setTimeout(resolve, 500));
     } catch (error: any) {
       console.error('[Firebase Auth] Failed to sign in:', error);
-      console.error('[Firebase Auth] Error details:', {
-        message: error?.message,
-        code: error?.code,
-        stack: error?.stack,
-      });
-      // エラーが発生してもLIFFログインは継続させる
-      // ただし、ユーザーに通知する
-      alert('[ERROR] Firebase認証失敗\n\nエラー: ' + (error?.message || 'Unknown error') + '\n\nコード: ' + (error?.code || 'none'));
+      // エラーが発生した場合のみユーザーに通知
+      alert('認証エラーが発生しました。ページを再読み込みしてください。');
     }
   }, []);
 
@@ -1253,30 +1235,37 @@ export function UnifiedApp() {
     }
   }, [airbnbUrl]);
 
-  // 物件登録完了（Google座標があればそれを使用、なければジオコーディング）
+  // 物件登録完了（Google Places APIで住所→座標変換）
   const handleRegisterProperty = useCallback(async () => {
     if (!fetchedPropertyData || !cleaningEstimate || !detailedAddress.trim()) return;
 
     setIsGeocodingAddress(true);
 
     try {
-      let geo = { lat: 26.455, lng: 127.805 }; // デフォルト（恩納村）
+      // Google Places プロキシで住所から座標を取得
+      console.log('[Register] Geocoding address:', detailedAddress);
+      const placesUrl = `https://mapika.jp/api/google-places-proxy.php?query=${encodeURIComponent(detailedAddress)}&region=jp`;
+      const placesResponse = await fetch(placesUrl);
+      const placesData = await placesResponse.json();
 
-      // 住所からジオコーディング
-      const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
-      if (apiKey) {
-        const response = await fetch(
-          `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(detailedAddress)}&key=${apiKey}&language=ja`
+      console.log('[Register] Geocoding result:', placesData);
+
+      // 座標取得に失敗した場合はエラー表示
+      if (!placesData.success || !placesData.lat || !placesData.lng) {
+        const errorMsg = placesData.error || '住所が見つかりませんでした';
+        console.error('[Register] Geocoding failed:', errorMsg);
+        alert(
+          `❌ 住所から位置情報を取得できませんでした。\n\n` +
+          `入力された住所: ${detailedAddress}\n` +
+          `エラー: ${errorMsg}\n\n` +
+          `より詳しい住所（都道府県、市区町村、番地など）を入力してください。`
         );
-        const geoData = await response.json();
-
-        if (geoData.status === 'OK' && geoData.results.length > 0) {
-          const location = geoData.results[0].geometry.location;
-          geo = { lat: location.lat, lng: location.lng };
-        } else {
-          console.warn('[Geocoding] Could not geocode address, using default location');
-        }
+        setIsGeocodingAddress(false);
+        return;
       }
+
+      const geo = { lat: placesData.lat, lng: placesData.lng };
+      console.log('[Register] Coordinates obtained:', geo);
 
       // 新しい物件を作成
       const newProperty: MockProperty = {

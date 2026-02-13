@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { LeafletMap, type PropertyForMap } from './LeafletMap';
+import { GoogleMapView } from './GoogleMapView';
+import type { PropertyForMap } from './LeafletMap';
 import { DEFAULT_MAP_CENTER } from '@/lib/constants';
 import type { TaskForMap } from '@/types';
 
@@ -28,7 +29,7 @@ export function TaskMap({ tasks = [], onTaskClick, properties = [], onPropertyCl
 
   return (
     <div className="relative w-full h-full">
-      <LeafletMap
+      <GoogleMapView
         tasks={tasks}
         onTaskClick={onTaskClick}
         properties={properties}

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import 'leaflet.gridlayer.googlemutant';
 import type { TaskForMap } from '@/types';
 
 // 物件データ型
@@ -118,7 +119,7 @@ const createPropertyIcon = (property: PropertyForMap) => {
   } else if (property.status === 'recruiting_crew') {
     color = '#00BF00'; // brand green
     borderColor = '#00A000';
-    icon = SVG_ICONS.search;
+    icon = SVG_ICONS.home;
     animation = 'animation: pulse-recruiting 3s ease-in-out infinite;';
   }
 
@@ -186,10 +187,11 @@ export function LeafletMap({ tasks = [], onTaskClick, properties = [], onPropert
       boxZoom: true,
     });
 
-    // OpenStreetMapタイル
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-      maxZoom: 19,
+    // Google Maps（本物のGoogleマップ）
+    // @ts-ignore - googlemutant types
+    L.gridLayer.googleMutant({
+      type: 'roadmap', // roadmap = 標準のGoogleマップ
+      maxZoom: 21,
     }).addTo(map);
 
     // ズームコントロール（右下）

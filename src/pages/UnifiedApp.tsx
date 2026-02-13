@@ -1397,9 +1397,10 @@ export function UnifiedApp() {
       (prop.cleaningFee || 0) > (max.cleaningFee || 0) ? prop : max
     , properties[0]);
 
-    // その物件の位置へマップを移動（詳細は開かない）
+    // 物件ビューに切り替えてから位置へマップを移動
+    setHostViewMode('properties');
     setUserLocation({ lat: highestProperty.geo.lat, lng: highestProperty.geo.lng });
-  }, []);
+  }, [properties]);
 
   // クイック場所選択（沖縄の主要エリア）
   const quickLocations = [
@@ -1461,22 +1462,20 @@ export function UnifiedApp() {
                   </button>
                 </>
               )}
-              {/* 物件ビュー時: 最高清掃料物件へジャンプ */}
-              {hostViewMode === 'properties' && (
-                <button
-                  onClick={handleJumpToHighestFeeProperty}
-                  className="w-11 h-11 rounded-xl bg-gray-100 hover:bg-emerald-100 flex items-center justify-center text-gray-600 hover:text-emerald-600 transition-colors"
-                  title="最高清掃料物件へ移動"
-                >
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="12" cy="12" r="4" />
-                    <line x1="12" y1="2" x2="12" y2="6" />
-                    <line x1="12" y1="18" x2="12" y2="22" />
-                    <line x1="2" y1="12" x2="6" y2="12" />
-                    <line x1="18" y1="12" x2="22" y2="12" />
-                  </svg>
-                </button>
-              )}
+              {/* 最高清掃料物件へジャンプ（常に表示） */}
+              <button
+                onClick={handleJumpToHighestFeeProperty}
+                className="w-11 h-11 rounded-xl bg-gray-100 hover:bg-emerald-100 flex items-center justify-center text-gray-600 hover:text-emerald-600 transition-colors"
+                title="最高清掃料物件へ移動"
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="4" />
+                  <line x1="12" y1="2" x2="12" y2="6" />
+                  <line x1="12" y1="18" x2="12" y2="22" />
+                  <line x1="2" y1="12" x2="6" y2="12" />
+                  <line x1="18" y1="12" x2="22" y2="12" />
+                </svg>
+              </button>
               {/* ビュー切り替え */}
               <button
                 onClick={() => setHostViewMode(hostViewMode === 'map' ? 'properties' : 'map')}

@@ -2820,8 +2820,12 @@ export function UnifiedApp() {
 
                 {selectedProperty.status === 'recruiting_crew' && (
                   <button
-                    onClick={() => {
+                    onClick={async () => {
                       if (confirm('クルーの募集を停止しますか？')) {
+                        // Firestoreに保存
+                        await updatePropertyStatusInFirestore(selectedProperty.id, 'vacant');
+
+                        // ローカルステートを更新
                         const updated = properties.map(p =>
                           p.id === selectedProperty.id
                             ? { ...p, status: 'vacant' as PropertyStatus }

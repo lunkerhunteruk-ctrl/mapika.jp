@@ -298,21 +298,36 @@ async function updatePropertyStatusInFirestore(propertyId: string, status: Prope
   return false;
 }
 
-// Firestoreに公開タスクを保存
-async function savePublishedTaskToFirestore(task: TaskForMap): Promise<boolean> {
+// publishTask Cloud Function を使用してタスクを公開
+async function savePublishedTaskToFirestore(task: TaskForMap): Promise<string | null> {
   try {
-    const docRef = doc(db, PUBLISHED_TASKS_COLLECTION, task.id);
-    await setDoc(docRef, {
-      ...task,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+    const { publishTask } = await import('@/lib/functions');
+
+    const result = await publishTask({
+      propertyId: task.propertyId,
+      propertyName: task.propertyName || '',
+      address: task.address || '',
+      geo: task.geo,
+      scheduledDate: task.checkoutTime,
+      checkoutTime: task.checkoutTime,
+      pricing: {
+        model: task.pricing.model,
+        amount: task.pricing.amount,
+        currency: task.pricing.currency,
+        estimated_hours: task.pricing.estimated_hours,
+      },
+      marketAverage: task.marketAverage,
+      isEmergency: task.is_emergency,
+      notes: task.notes || '',
     });
-    console.log('[Firestore] Saved published task:', task.id);
-    return true;
+
+    console.log('[Firestore] Published task:', result.taskId);
+    return result.taskId;
   } catch (e) {
-    console.error('[Firestore] Failed to save published task:', e);
+    console.error('[Firestore] Failed to publish task:', e);
+    alert('タスクの公開に失敗しました: ' + (e as Error).message);
   }
-  return false;
+  return null;
 }
 
 // Firestoreから物件を削除
@@ -544,6 +559,11 @@ export function UnifiedApp() {
   const [selectedRating, setSelectedRating] = useState<number>(0);
   const [showFilters, setShowFilters] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
+
+  // 並べ替え・金額フィルター
+  const [sortBy, setSortBy] = useState<'none' | 'price-high' | 'distance' | 'rating'>('none');
+  const [priceMin, setPriceMin] = useState<number>(0);
+  const [priceMax, setPriceMax] = useState<number>(0);
 
   // Host用
   const [showStatusDemo, setShowStatusDemo] = useState(false);
@@ -1089,6 +1109,7 @@ export function UnifiedApp() {
   const { tasks } = useMemo(() => {
     let filtered = allTasks;
 
+    // 距離フィルター
     if (userLocation && selectedRadius > 0) {
       filtered = filtered.filter((task) => {
         const distance = calculateDistance(
@@ -1099,12 +1120,36 @@ export function UnifiedApp() {
       });
     }
 
+    // レーティングフィルター
     if (selectedRating > 0) {
       filtered = filtered.filter((task) => (task.priceRating || 3) >= selectedRating);
     }
 
+    // 金額範囲フィルター
+    if (priceMin > 0 || priceMax > 0) {
+      filtered = filtered.filter((task) => {
+        const amount = task.pricing.amount;
+        if (priceMin > 0 && amount < priceMin) return false;
+        if (priceMax > 0 && amount > priceMax) return false;
+        return true;
+      });
+    }
+
+    // 並べ替え
+    if (sortBy === 'price-high') {
+      filtered = [...filtered].sort((a, b) => b.pricing.amount - a.pricing.amount);
+    } else if (sortBy === 'distance' && userLocation) {
+      filtered = [...filtered].sort((a, b) => {
+        const distA = calculateDistance(userLocation.lat, userLocation.lng, a.geo.lat, a.geo.lng);
+        const distB = calculateDistance(userLocation.lat, userLocation.lng, b.geo.lat, b.geo.lng);
+        return distA - distB;
+      });
+    } else if (sortBy === 'rating') {
+      filtered = [...filtered].sort((a, b) => (b.priceRating || 3) - (a.priceRating || 3));
+    }
+
     return { tasks: filtered, nearbyCount: filtered.length, totalCount: allTasks.length };
-  }, [allTasks, userLocation, selectedRadius, selectedRating]);
+  }, [allTasks, userLocation, selectedRadius, selectedRating, priceMin, priceMax, sortBy]);
 
   // ハンドラー
   const handleTaskClick = useCallback((task: TaskForMap) => {
@@ -1922,8 +1967,171 @@ export function UnifiedApp() {
 
         {/* クルー: 案件リスト */}
         {activeTab === 'list' && userRole !== 'host' && (
-          <div className="p-4 space-y-3 overflow-y-auto h-full pb-24">
-            <h2 className="font-bold text-lg text-gray-800">募集中の案件</h2>
+          <div className="flex flex-col h-full pb-24">
+            {/* ヘッダー：タイトルとフィルターボタン */}
+            <div className="flex items-center justify-between p-4 pb-2">
+              <h2 className="font-bold text-lg text-gray-800">募集中の案件</h2>
+              <button
+                onClick={() => setShowFilters(!showFilters)}
+                className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 text-sm font-medium transition-colors ${
+                  showFilters || selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none'
+                    ? 'text-white'
+                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                }`}
+                style={showFilters || selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none' ? { backgroundColor: BRAND_GREEN } : undefined}
+              >
+                <StatusIcon type="filter" className="w-4 h-4" />
+                絞り込み
+              </button>
+            </div>
+
+            {/* フィルター・ソートパネル */}
+            {showFilters && (
+              <div className="mx-4 mb-3 bg-white rounded-xl shadow-lg p-3 border border-gray-100">
+                <div className="space-y-3">
+                  {/* 並べ替え */}
+                  <div>
+                    <p className="text-xs text-gray-500 mb-1.5 flex items-center gap-1">
+                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="14" y2="18"/>
+                      </svg>
+                      並べ替え
+                    </p>
+                    <div className="flex gap-1.5 flex-wrap">
+                      <button
+                        onClick={() => setSortBy('none')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                          sortBy === 'none' ? 'text-white' : 'bg-gray-100 text-gray-600'
+                        }`}
+                        style={sortBy === 'none' ? { backgroundColor: BRAND_GREEN } : undefined}
+                      >
+                        デフォルト
+                      </button>
+                      <button
+                        onClick={() => setSortBy('price-high')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                          sortBy === 'price-high' ? 'text-white' : 'bg-gray-100 text-gray-600'
+                        }`}
+                        style={sortBy === 'price-high' ? { backgroundColor: BRAND_GREEN } : undefined}
+                      >
+                        金額が高い順
+                      </button>
+                      <button
+                        onClick={() => setSortBy('distance')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                          sortBy === 'distance' ? 'text-white' : 'bg-gray-100 text-gray-600'
+                        }`}
+                        style={sortBy === 'distance' ? { backgroundColor: BRAND_GREEN } : undefined}
+                        disabled={!userLocation}
+                      >
+                        距離が近い順
+                      </button>
+                      <button
+                        onClick={() => setSortBy('rating')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                          sortBy === 'rating' ? 'text-white' : 'bg-gray-100 text-gray-600'
+                        }`}
+                        style={sortBy === 'rating' ? { backgroundColor: BRAND_GREEN } : undefined}
+                      >
+                        高ランク順
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 金額範囲 */}
+                  <div>
+                    <p className="text-xs text-gray-500 mb-1.5 flex items-center gap-1">
+                      <StatusIcon type="coin" className="w-3 h-3" />
+                      金額範囲
+                    </p>
+                    <div className="flex gap-2 items-center">
+                      <input
+                        type="number"
+                        value={priceMin || ''}
+                        onChange={(e) => setPriceMin(parseInt(e.target.value) || 0)}
+                        placeholder="下限"
+                        className="flex-1 px-2 py-1.5 border border-gray-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                      <span className="text-gray-400 text-xs">〜</span>
+                      <input
+                        type="number"
+                        value={priceMax || ''}
+                        onChange={(e) => setPriceMax(parseInt(e.target.value) || 0)}
+                        placeholder="上限"
+                        className="flex-1 px-2 py-1.5 border border-gray-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                      <span className="text-xs text-gray-500">円</span>
+                    </div>
+                  </div>
+
+                  {/* ランク */}
+                  <div>
+                    <p className="text-xs text-gray-500 mb-1.5 flex items-center gap-1">
+                      <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
+                        <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/>
+                      </svg>
+                      ランク
+                    </p>
+                    <div className="flex gap-1.5 flex-wrap">
+                      {[0, 3, 4, 5].map((rating) => (
+                        <button
+                          key={rating}
+                          onClick={() => setSelectedRating(rating)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                            selectedRating === rating ? 'text-white' : 'bg-gray-100 text-gray-600'
+                          }`}
+                          style={selectedRating === rating ? { backgroundColor: BRAND_GREEN } : undefined}
+                        >
+                          {rating === 0 ? '全て' : `★${rating}以上`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 距離 */}
+                  <div>
+                    <p className="text-xs text-gray-500 mb-1.5 flex items-center gap-1">
+                      <StatusIcon type="location" className="w-3 h-3" />
+                      距離
+                    </p>
+                    <div className="flex gap-1.5 flex-wrap">
+                      {RADIUS_OPTIONS.map((option) => (
+                        <button
+                          key={option.value}
+                          onClick={() => setSelectedRadius(option.value)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                            selectedRadius === option.value ? 'text-white' : 'bg-gray-100 text-gray-600'
+                          }`}
+                          style={selectedRadius === option.value ? { backgroundColor: BRAND_GREEN } : undefined}
+                          disabled={option.value > 0 && !userLocation}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* クリアボタン */}
+                  {(selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none') && (
+                    <button
+                      onClick={() => {
+                        setSelectedRating(0);
+                        setSelectedRadius(0);
+                        setPriceMin(0);
+                        setPriceMax(0);
+                        setSortBy('none');
+                      }}
+                      className="w-full py-2 bg-gray-100 text-gray-600 rounded-lg text-xs font-medium hover:bg-gray-200 transition-colors"
+                    >
+                      すべてクリア
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 案件リスト */}
+            <div className="flex-1 overflow-y-auto px-4 space-y-3">
             {tasks.length === 0 ? (
                 <div className="text-center py-12 text-gray-400">
                   <p className="text-4xl mb-2">📭</p>
@@ -1933,6 +2141,9 @@ export function UnifiedApp() {
                 tasks.map((task) => {
                   const rating = task.priceRating || 3;
                   const ratingInfo = getPriceRatingInfo(rating as PriceRatingLevel);
+                  const distance = userLocation
+                    ? calculateDistance(userLocation.lat, userLocation.lng, task.geo.lat, task.geo.lng)
+                    : null;
                   return (
                     <button
                       key={task.id}
@@ -1962,12 +2173,21 @@ export function UnifiedApp() {
                           <span className="text-xs text-gray-400">相場 ¥{task.marketAverage.toLocaleString()}</span>
                         )}
                       </div>
-                      <p className="text-sm text-gray-600">{task.checkoutTime} チェックアウト</p>
+                      <div className="flex items-center justify-between">
+                        <p className="text-sm text-gray-600">{task.checkoutTime} チェックアウト</p>
+                        {distance !== null && (
+                          <span className="text-xs text-gray-500 flex items-center gap-1">
+                            <StatusIcon type="location" className="w-3 h-3" />
+                            {distance < 1 ? `${Math.round(distance * 1000)}m` : `${distance.toFixed(1)}km`}
+                          </span>
+                        )}
+                      </div>
                       {task.notes && <p className="text-xs text-gray-400 mt-1 truncate">{task.notes}</p>}
                     </button>
                   );
                 })
               )}
+            </div>
           </div>
         )}
 

@@ -852,18 +852,23 @@ export function UnifiedApp() {
 
   // バックグラウンドで定期的に認証状態をチェック（未ログイン時のみ）
   useEffect(() => {
-    // ログイン済みの場合はスキップ
-    if (isUserLoggedIn && profile) return;
-
     let checkInterval: NodeJS.Timeout | null = null;
     let isComponentMounted = true;
+    let hasCompletedAuth = false;
 
     const checkAuthStatus = async () => {
+      // 既に認証完了している場合はスキップ
+      if (hasCompletedAuth) return;
+
       try {
         // liff.isLoggedIn()は軽量なチェック
         if (typeof liff !== 'undefined' && liff.isLoggedIn && liff.isLoggedIn()) {
           console.log('[LIFF] Background check: User logged in!');
           if (!isComponentMounted) return;
+
+          // 認証完了フラグを設定（以降のチェックをスキップ）
+          hasCompletedAuth = true;
+
           setIsUserLoggedIn(true);
 
           try {
@@ -888,6 +893,7 @@ export function UnifiedApp() {
             }
           } catch (e) {
             console.error('[LIFF] Background: Profile fetch failed:', e);
+            hasCompletedAuth = false; // エラー時はリトライ可能にする
           }
 
           // ログインできたらインターバルをクリア
@@ -913,7 +919,7 @@ export function UnifiedApp() {
         clearInterval(checkInterval);
       }
     };
-  }, [isUserLoggedIn, profile]);
+  }, []); // 依存配列を空にして、マウント時のみ実行
 
   // デモモードフラグ
   const [demoMode] = useState(isDemo);
@@ -1184,7 +1190,7 @@ export function UnifiedApp() {
       console.error('[Login] Error:', error);
       alert('ログインに失敗しました。再度お試しください。');
     }
-  }, [userRole]);
+  }, [signInWithLiffProfile]);
 
   const handleLogout = useCallback(() => {
     localStorage.removeItem('mapika_user_role');
@@ -1203,7 +1209,7 @@ export function UnifiedApp() {
     console.log('[UnifiedApp] Apply to task:', taskId);
     alert('案件に応募しました！');
     handleCloseDrawer();
-  }, [isUserLoggedIn, userRole, handleLogin, handleCloseDrawer]);
+  }, [isUserLoggedIn, handleLogin, handleCloseDrawer]);
 
   const handleStartWork = useCallback((task: TaskForMap) => {
     if (!isUserLoggedIn) {

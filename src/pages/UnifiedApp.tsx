@@ -1775,7 +1775,7 @@ export function UnifiedApp() {
 
         {/* ホスト: 管理物件リスト */}
         {activeTab === 'list' && userRole === 'host' && (
-          <div className="p-4 space-y-4 overflow-y-auto h-full pb-24">
+          <div className="p-4 space-y-4 overflow-y-auto h-full pb-40">
             {/* ステータス別サマリー */}
             <div className="bg-white rounded-xl p-4 shadow-sm">
               <div className="flex items-center justify-between mb-3">

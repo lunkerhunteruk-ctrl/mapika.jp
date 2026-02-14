@@ -462,6 +462,67 @@ export type CreateInput<T> = Omit<T, 'id' | 'createdAt' | 'updatedAt'>;
 export type UpdateInput<T> = Partial<Omit<T, 'id' | 'createdAt'>>;
 
 // ============================================
+// Market Pricing Types (自動調整型相場システム)
+// ============================================
+
+export type BedroomCluster = '1' | '2' | '3' | '4plus';
+export type SeasonType = 'peak' | 'normal';
+
+/** 価格データポイント（個別の取引記録） */
+export interface PriceDataPoint {
+  taskId: string;
+  aiSuggestedPrice: number;      // AI提案価格
+  actualListedPrice: number;      // 実際の掲載価格
+  matched: boolean;               // マッチング成功したか
+  matchTimeMinutes?: number;      // マッチングまでの時間（分）
+  bedroomCount: number;
+  seasonType: SeasonType;
+  createdAt: Timestamp;
+}
+
+/** 地域別市場価格データ（geohash + 部屋数クラスター） */
+export interface MarketPricingRegion {
+  id: string;                     // e.g., "xn76_2bed_peak"
+  geohashPrefix: string;          // 4文字geohash (約20km四方)
+  prefecture?: string;            // 都道府県名
+  bedroomCluster: BedroomCluster;
+  seasonType: SeasonType;
+
+  // 現在の市場基準価格（自動調整される）
+  basePrice: number;
+
+  // 移動平均データ
+  avgListedPrice: number;         // 掲載価格の平均
+  avgMatchedPrice: number;        // マッチング成功した価格の平均
+  matchRate: number;              // マッチング成功率 (0-1)
+  avgMatchTimeMinutes: number;    // 平均マッチング時間
+
+  // 調整係数（AI基準価格に掛ける）
+  adjustmentFactor: number;       // 例: 0.85 = AIより15%低い傾向
+
+  // 統計
+  sampleCount: number;            // サンプル数
+  lastUpdatedAt: Timestamp;
+  createdAt: Timestamp;
+}
+
+/** 市場価格計算結果 */
+export interface MarketPriceResult {
+  basePrice: number;              // AI基準価格
+  adjustedPrice: number;          // 調整後の市場価格
+  adjustmentFactor: number;       // 適用された調整係数
+  confidence: number;             // 信頼度 (0-1)
+  priceRange: {
+    min: number;
+    max: number;
+  };
+  seasonType: SeasonType;
+  regionId: string;
+  sampleCount: number;
+  recommendation: string;
+}
+
+// ============================================
 // Constants
 // ============================================
 

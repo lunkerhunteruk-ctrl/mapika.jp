@@ -56,6 +56,434 @@ const PLATFORM_FEE_RATE = 0.20;
 const CANCEL_RATING_PENALTY = 0.5;
 
 // ============================================
+// Market Pricing System (自動調整型相場システム)
+// ============================================
+
+type BedroomCluster = '1' | '2' | '3' | '4plus';
+type SeasonType = 'peak' | 'normal';
+
+// Geohash encoding for location clustering (simplified implementation)
+const BASE32 = '0123456789bcdefghjkmnpqrstuvwxyz';
+
+function encodeGeohash(lat: number, lng: number, precision: number = 4): string {
+  let minLat = -90, maxLat = 90;
+  let minLng = -180, maxLng = 180;
+  let hash = '';
+  let isEven = true;
+  let bit = 0;
+  let ch = 0;
+
+  while (hash.length < precision) {
+    if (isEven) {
+      const mid = (minLng + maxLng) / 2;
+      if (lng > mid) {
+        ch |= (1 << (4 - bit));
+        minLng = mid;
+      } else {
+        maxLng = mid;
+      }
+    } else {
+      const mid = (minLat + maxLat) / 2;
+      if (lat > mid) {
+        ch |= (1 << (4 - bit));
+        minLat = mid;
+      } else {
+        maxLat = mid;
+      }
+    }
+    isEven = !isEven;
+    if (bit < 4) {
+      bit++;
+    } else {
+      hash += BASE32[ch];
+      bit = 0;
+      ch = 0;
+    }
+  }
+  return hash;
+}
+
+// Decode geohash to get bounding box for queries
+function decodeGeohashBounds(geohash: string): { minLat: number; maxLat: number; minLng: number; maxLng: number } {
+  let minLat = -90, maxLat = 90;
+  let minLng = -180, maxLng = 180;
+  let isEven = true;
+
+  for (const c of geohash) {
+    const cd = BASE32.indexOf(c);
+    for (let i = 4; i >= 0; i--) {
+      const bit = (cd >> i) & 1;
+      if (isEven) {
+        const mid = (minLng + maxLng) / 2;
+        if (bit === 1) {
+          minLng = mid;
+        } else {
+          maxLng = mid;
+        }
+      } else {
+        const mid = (minLat + maxLat) / 2;
+        if (bit === 1) {
+          minLat = mid;
+        } else {
+          maxLat = mid;
+        }
+      }
+      isEven = !isEven;
+    }
+  }
+  return { minLat, maxLat, minLng, maxLng };
+}
+
+// Determine season type
+function getSeasonType(date?: Date): SeasonType {
+  const d = date || new Date();
+  const month = d.getMonth() + 1;
+  const day = d.getDate();
+
+  // Peak seasons: July-September, December-January, Golden Week
+  if ([7, 8, 9, 12, 1].includes(month)) return 'peak';
+  if (month === 4 && day >= 25) return 'peak'; // GW start
+  if (month === 5 && day <= 10) return 'peak'; // GW end
+  return 'normal';
+}
+
+// Determine bedroom cluster
+function getBedroomCluster(bedrooms: number): BedroomCluster {
+  if (bedrooms <= 1) return '1';
+  if (bedrooms === 2) return '2';
+  if (bedrooms === 3) return '3';
+  return '4plus';
+}
+
+// Get market pricing region ID
+function getMarketRegionId(geohash: string, bedroomCluster: BedroomCluster, seasonType: SeasonType): string {
+  return `${geohash}_${bedroomCluster}bed_${seasonType}`;
+}
+
+// Regional base prices (AI baseline before market adjustment)
+const REGIONAL_BASE_PRICES: Record<string, Record<BedroomCluster, { normal: number; peak: number }>> = {
+  // Okinawa (xn prefix geohashes)
+  'xn': {
+    '1': { normal: 4500, peak: 5500 },
+    '2': { normal: 6000, peak: 7500 },
+    '3': { normal: 8000, peak: 10000 },
+    '4plus': { normal: 11000, peak: 14000 },
+  },
+  // Tokyo (xn2 prefix)
+  'xn2': {
+    '1': { normal: 5000, peak: 6000 },
+    '2': { normal: 7000, peak: 8500 },
+    '3': { normal: 9000, peak: 11000 },
+    '4plus': { normal: 12000, peak: 15000 },
+  },
+  // Osaka (xn0 prefix)
+  'xn0': {
+    '1': { normal: 4500, peak: 5500 },
+    '2': { normal: 6500, peak: 8000 },
+    '3': { normal: 8500, peak: 10500 },
+    '4plus': { normal: 11000, peak: 14000 },
+  },
+  // Default (fallback)
+  'default': {
+    '1': { normal: 4500, peak: 5500 },
+    '2': { normal: 6000, peak: 7500 },
+    '3': { normal: 8000, peak: 10000 },
+    '4plus': { normal: 10000, peak: 13000 },
+  },
+};
+
+// Get regional base price
+function getRegionalBasePrice(geohash: string, bedroomCluster: BedroomCluster, seasonType: SeasonType): number {
+  // Try exact prefix match, then fallback
+  const prefixes = [geohash.slice(0, 3), geohash.slice(0, 2), 'default'];
+  for (const prefix of prefixes) {
+    if (REGIONAL_BASE_PRICES[prefix]) {
+      return REGIONAL_BASE_PRICES[prefix][bedroomCluster][seasonType];
+    }
+  }
+  return REGIONAL_BASE_PRICES['default'][bedroomCluster][seasonType];
+}
+
+interface MarketPriceResult {
+  basePrice: number;
+  adjustedPrice: number;
+  adjustmentFactor: number;
+  confidence: number;
+  priceRange: { min: number; max: number };
+  seasonType: SeasonType;
+  regionId: string;
+  sampleCount: number;
+  recommendation: string;
+}
+
+/**
+ * Calculate market-adjusted price for a property
+ * Uses DEX-like auto-adjustment based on actual market behavior
+ */
+async function calculateMarketPrice(
+  lat: number,
+  lng: number,
+  bedrooms: number,
+  targetDate?: Date
+): Promise<MarketPriceResult> {
+  const geohash = encodeGeohash(lat, lng, 4);
+  const bedroomCluster = getBedroomCluster(bedrooms);
+  const seasonType = getSeasonType(targetDate);
+  const regionId = getMarketRegionId(geohash, bedroomCluster, seasonType);
+
+  // Get AI baseline price
+  const basePrice = getRegionalBasePrice(geohash, bedroomCluster, seasonType);
+
+  // Try to get market adjustment data
+  const marketDoc = await db.collection('marketPricingRegions').doc(regionId).get();
+
+  let adjustmentFactor = 1.0;
+  let confidence = 0.3; // Low confidence if no data
+  let sampleCount = 0;
+
+  if (marketDoc.exists) {
+    const marketData = marketDoc.data()!;
+    adjustmentFactor = marketData.adjustmentFactor || 1.0;
+    sampleCount = marketData.sampleCount || 0;
+
+    // Confidence based on sample count (max 0.95 at 50+ samples)
+    confidence = Math.min(0.95, 0.3 + (sampleCount * 0.013));
+  } else {
+    // No regional data - try to get nearby region data
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const bounds = decodeGeohashBounds(geohash);
+
+    // Query tasks in this geographic area
+    const nearbyTasksSnapshot = await db
+      .collection('tasks')
+      .where('status', '==', 'completed')
+      .where('createdAt', '>=', Timestamp.fromDate(thirtyDaysAgo))
+      .limit(100)
+      .get();
+
+    // Filter by geo bounds and bedroom cluster
+    const relevantTasks = nearbyTasksSnapshot.docs.filter(doc => {
+      const data = doc.data();
+      const taskLat = data.geo?._latitude || data.geo?.latitude;
+      const taskLng = data.geo?._longitude || data.geo?.longitude;
+      const taskBedrooms = data.bedrooms || 2;
+
+      // Check if within geo bounds (roughly 20km)
+      const inBounds = taskLat >= bounds.minLat && taskLat <= bounds.maxLat &&
+                       taskLng >= bounds.minLng && taskLng <= bounds.maxLng;
+
+      // Check if similar property size (same cluster)
+      const sameCluster = getBedroomCluster(taskBedrooms) === bedroomCluster;
+
+      return inBounds && sameCluster;
+    });
+
+    if (relevantTasks.length > 0) {
+      const prices = relevantTasks.map(doc => doc.data().pricing?.amount || 0).filter(p => p > 0);
+      if (prices.length > 0) {
+        const avgPrice = prices.reduce((a, b) => a + b, 0) / prices.length;
+        adjustmentFactor = avgPrice / basePrice;
+        sampleCount = prices.length;
+        confidence = Math.min(0.8, 0.3 + (sampleCount * 0.02));
+      }
+    }
+  }
+
+  // Clamp adjustment factor to reasonable range (0.6 - 1.5)
+  adjustmentFactor = Math.max(0.6, Math.min(1.5, adjustmentFactor));
+
+  const adjustedPrice = Math.round(basePrice * adjustmentFactor / 100) * 100; // Round to 100 yen
+
+  // Calculate price range (±15%)
+  const priceRange = {
+    min: Math.round(adjustedPrice * 0.85 / 100) * 100,
+    max: Math.round(adjustedPrice * 1.15 / 100) * 100,
+  };
+
+  // Generate recommendation
+  let recommendation = '';
+  if (sampleCount < 5) {
+    recommendation = 'この地域のデータが少ないため、基準価格を使用しています。実際の取引が増えると精度が向上します。';
+  } else if (adjustmentFactor < 0.9) {
+    recommendation = `この地域では平均${Math.round((1 - adjustmentFactor) * 100)}%低い価格で取引されています。競争力のある価格設定をお勧めします。`;
+  } else if (adjustmentFactor > 1.1) {
+    recommendation = `この地域では平均${Math.round((adjustmentFactor - 1) * 100)}%高い価格で取引されています。`;
+  } else {
+    recommendation = 'この価格帯は地域の相場に合っています。';
+  }
+
+  return {
+    basePrice,
+    adjustedPrice,
+    adjustmentFactor,
+    confidence,
+    priceRange,
+    seasonType,
+    regionId,
+    sampleCount,
+    recommendation,
+  };
+}
+
+/**
+ * Record a price data point (called when task is created)
+ * This feeds the market adjustment algorithm
+ */
+async function recordPriceDataPoint(
+  taskId: string,
+  lat: number,
+  lng: number,
+  bedrooms: number,
+  aiSuggestedPrice: number,
+  actualListedPrice: number,
+  seasonType: SeasonType
+): Promise<void> {
+  const geohash = encodeGeohash(lat, lng, 4);
+  const bedroomCluster = getBedroomCluster(bedrooms);
+  const regionId = getMarketRegionId(geohash, bedroomCluster, seasonType);
+
+  // Add to price data points collection
+  await db.collection('priceDataPoints').add({
+    taskId,
+    regionId,
+    geohash,
+    bedroomCluster,
+    seasonType,
+    aiSuggestedPrice,
+    actualListedPrice,
+    matched: false,
+    matchTimeMinutes: null,
+    createdAt: Timestamp.now(),
+  });
+
+  console.log(`[MarketPricing] Recorded data point for region ${regionId}: AI=${aiSuggestedPrice}, Listed=${actualListedPrice}`);
+}
+
+/**
+ * Update market pricing region when task is matched
+ * This is where the DEX-like auto-adjustment happens
+ */
+async function updateMarketPricingOnMatch(
+  taskId: string,
+  matchTimeMinutes: number
+): Promise<void> {
+  // Find the price data point for this task
+  const dataPointSnapshot = await db
+    .collection('priceDataPoints')
+    .where('taskId', '==', taskId)
+    .limit(1)
+    .get();
+
+  if (dataPointSnapshot.empty) {
+    console.log(`[MarketPricing] No data point found for task ${taskId}`);
+    return;
+  }
+
+  const dataPointDoc = dataPointSnapshot.docs[0];
+  const dataPoint = dataPointDoc.data();
+
+  // Update the data point with match info
+  await dataPointDoc.ref.update({
+    matched: true,
+    matchTimeMinutes,
+    matchedAt: Timestamp.now(),
+  });
+
+  // Now update the regional market pricing
+  const regionId = dataPoint.regionId;
+  const regionRef = db.collection('marketPricingRegions').doc(regionId);
+
+  await db.runTransaction(async (transaction) => {
+    const regionDoc = await transaction.get(regionRef);
+
+    if (!regionDoc.exists) {
+      // Create new region document
+      const basePrice = getRegionalBasePrice(
+        dataPoint.geohash,
+        dataPoint.bedroomCluster,
+        dataPoint.seasonType
+      );
+
+      transaction.set(regionRef, {
+        id: regionId,
+        geohashPrefix: dataPoint.geohash,
+        bedroomCluster: dataPoint.bedroomCluster,
+        seasonType: dataPoint.seasonType,
+        basePrice,
+        avgListedPrice: dataPoint.actualListedPrice,
+        avgMatchedPrice: dataPoint.actualListedPrice,
+        matchRate: 1.0,
+        avgMatchTimeMinutes: matchTimeMinutes,
+        adjustmentFactor: dataPoint.actualListedPrice / basePrice,
+        sampleCount: 1,
+        lastUpdatedAt: Timestamp.now(),
+        createdAt: Timestamp.now(),
+      });
+    } else {
+      // Update existing region with exponential moving average
+      const regionData = regionDoc.data()!;
+      const alpha = 0.1; // Smoothing factor (lower = slower adjustment)
+
+      const newAvgListedPrice = regionData.avgListedPrice * (1 - alpha) + dataPoint.actualListedPrice * alpha;
+      const newAvgMatchedPrice = regionData.avgMatchedPrice * (1 - alpha) + dataPoint.actualListedPrice * alpha;
+      const newAvgMatchTime = regionData.avgMatchTimeMinutes * (1 - alpha) + matchTimeMinutes * alpha;
+      const newSampleCount = regionData.sampleCount + 1;
+
+      // Calculate new adjustment factor based on actual market behavior
+      // If people consistently list lower than AI suggests and still get matches, lower the base
+      const newAdjustmentFactor = newAvgMatchedPrice / regionData.basePrice;
+
+      // Match rate (simple rolling average)
+      const newMatchRate = (regionData.matchRate * regionData.sampleCount + 1) / newSampleCount;
+
+      transaction.update(regionRef, {
+        avgListedPrice: Math.round(newAvgListedPrice),
+        avgMatchedPrice: Math.round(newAvgMatchedPrice),
+        avgMatchTimeMinutes: Math.round(newAvgMatchTime),
+        adjustmentFactor: Math.max(0.6, Math.min(1.5, newAdjustmentFactor)),
+        matchRate: newMatchRate,
+        sampleCount: newSampleCount,
+        lastUpdatedAt: Timestamp.now(),
+      });
+    }
+  });
+
+  console.log(`[MarketPricing] Updated region ${regionId} after match`);
+}
+
+/**
+ * Get market price for a location (callable function)
+ */
+export const getMarketPrice = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{
+    lat: number;
+    lng: number;
+    bedrooms: number;
+    targetDate?: string;
+  }>) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'User must be authenticated');
+    }
+
+    const { lat, lng, bedrooms, targetDate } = request.data;
+
+    try {
+      const date = targetDate ? new Date(targetDate) : undefined;
+      const result = await calculateMarketPrice(lat, lng, bedrooms, date);
+
+      return {
+        success: true,
+        ...result,
+      };
+    } catch (error) {
+      console.error('[getMarketPrice] Error:', error);
+      throw new HttpsError('internal', 'Failed to calculate market price');
+    }
+  }
+);
+
+// ============================================
 // FCM Push Notification Helper
 // ============================================
 
@@ -1166,21 +1594,47 @@ export const publishTask = onCall(
     isEmergency: boolean;
     requiresPhotoReport?: boolean;
     notes?: string;
+    bedrooms?: number;
   }>) => {
     if (!request.auth) {
       throw new HttpsError('unauthenticated', 'User must be authenticated');
     }
 
-    const { propertyId, propertyName, address, geo, scheduledDate, checkoutTime, cleaningStartTime, pricing, marketAverage, isEmergency, requiresPhotoReport, notes } = request.data;
+    const { propertyId, propertyName, address, geo, scheduledDate, checkoutTime, cleaningStartTime, pricing, isEmergency, requiresPhotoReport, notes, bedrooms: inputBedrooms } = request.data;
 
     try {
       const now = Timestamp.now();
 
+      // 物件情報から部屋数を取得（入力がなければ）
+      let bedrooms = inputBedrooms || 2;
+      if (!inputBedrooms && propertyId) {
+        const propertyDoc = await db.collection('properties').doc(propertyId).get();
+        if (propertyDoc.exists) {
+          bedrooms = propertyDoc.data()?.bedrooms || 2;
+        }
+      }
+
+      // サーバー側で市場価格を計算（位置情報、部屋数、季節を考慮）
+      const targetDate = new Date(scheduledDate);
+      let marketAverage = pricing.amount;
+      let aiSuggestedPrice = pricing.amount;
+
+      if (geo.lat && geo.lng) {
+        try {
+          const marketPrice = await calculateMarketPrice(geo.lat, geo.lng, bedrooms, targetDate);
+          marketAverage = marketPrice.adjustedPrice;
+          aiSuggestedPrice = marketPrice.basePrice;
+          console.log(`[publishTask] Market price calculated: AI=${aiSuggestedPrice}, Market=${marketAverage}, Listed=${pricing.amount}`);
+        } catch (err) {
+          console.error('[publishTask] Failed to calculate market price:', err);
+        }
+      }
+
       // 相場に対する評価を計算 (1-5)
-      let priceRating = 3; // デフォルトは適正価格
-      if (marketAverage && marketAverage > 0) {
+      let priceRating = 3;
+      if (marketAverage > 0) {
         const ratio = pricing.amount / marketAverage;
-        if (ratio >= 1.3) priceRating = 5;      // 30%以上高い
+        if (ratio >= 1.3) priceRating = 5;      // 30%以上高い = クルーにとって魅力的
         else if (ratio >= 1.1) priceRating = 4; // 10-30%高い
         else if (ratio >= 0.9) priceRating = 3; // ±10%（相場通り）
         else if (ratio >= 0.7) priceRating = 2; // 10-30%低い
@@ -1194,11 +1648,13 @@ export const publishTask = onCall(
         propertyName,
         address,
         geo,
+        bedrooms,
         scheduledDate,
         checkoutTime,
         cleaningStartTime: cleaningStartTime || checkoutTime,
         pricing,
-        marketAverage: marketAverage || null,
+        marketAverage,
+        aiSuggestedPrice,
         priceRating,
         is_emergency: isEmergency,
         requires_photo_report: requiresPhotoReport || false,
@@ -1212,9 +1668,25 @@ export const publishTask = onCall(
 
       console.log(`[publishTask] Task ${taskRef.id} published for property ${propertyId}`);
 
+      // 価格データポイントを記録（市場価格の自動調整用）
+      if (geo.lat && geo.lng) {
+        const seasonType = getSeasonType(targetDate);
+        await recordPriceDataPoint(
+          taskRef.id,
+          geo.lat,
+          geo.lng,
+          bedrooms,
+          aiSuggestedPrice,
+          pricing.amount,
+          seasonType
+        );
+      }
+
       return {
         success: true,
         taskId: taskRef.id,
+        marketAverage,
+        priceRating,
       };
     } catch (error) {
       console.error('[publishTask] Error:', error);
@@ -1348,6 +1820,7 @@ export const onTaskStatusChanged = onDocumentUpdated(
 
     const taskId = event.params.taskId;
     const newStatus = afterData.status;
+    const oldStatus = beforeData.status;
 
     // チャットスレッドのステータスを更新
     const chatThreadRef = db.collection('chatThreads').doc(taskId);
@@ -1359,6 +1832,22 @@ export const onTaskStatusChanged = onDocumentUpdated(
         updatedAt: Timestamp.now(),
       });
       console.log(`[onTaskStatusChanged] Chat thread ${taskId} status updated to ${newStatus}`);
+    }
+
+    // マッチング成功時: 市場価格の自動調整データを更新
+    if (oldStatus === 'open' && newStatus === 'matched') {
+      const matchedAt = afterData.matchedAt?.toDate() || new Date();
+      const createdAt = afterData.createdAt?.toDate() || new Date();
+      const matchTimeMinutes = Math.round((matchedAt.getTime() - createdAt.getTime()) / (1000 * 60));
+
+      console.log(`[onTaskStatusChanged] Task ${taskId} matched in ${matchTimeMinutes} minutes`);
+
+      // 市場価格データを更新（DEX風の自動調整）
+      try {
+        await updateMarketPricingOnMatch(taskId, matchTimeMinutes);
+      } catch (err) {
+        console.error('[onTaskStatusChanged] Failed to update market pricing:', err);
+      }
     }
   }
 );
@@ -1895,14 +2384,21 @@ export const manualPhotoCleanup = onCall(
 // ============================================
 
 const PRICE_ANALYSIS_PROMPT = `
-あなたは沖縄の民泊清掃の相場エキスパートです。
-以下の物件情報を分析し、適切な清掃報酬を提案してください。
+あなたは日本全国の民泊清掃の相場エキスパートです。
+以下の物件情報を分析し、その地域に適した清掃報酬を提案してください。
 
-## 沖縄（恩納村エリア）の清掃相場基準
+## 基準清掃相場（標準エリア）
 - 1LDK（〜50㎡）: ¥4,000〜¥5,500
 - 2LDK（〜70㎡）: ¥5,500〜¥7,000
 - 3LDK（〜100㎡）: ¥7,000〜¥9,000
 - 4LDK以上/ヴィラ: ¥9,000〜¥15,000
+
+## 地域係数
+- 沖縄（リゾート地域）: 基準価格
+- 東京・大阪（都市部）: +10〜15%
+- 北海道（ニセコ等）: +15〜25%
+- 軽井沢・箱根等のリゾート: +10〜20%
+- 地方都市: -5〜10%
 
 ## 加算要素
 - バスルーム追加（2つ目以降）: +¥500〜¥1,000/個
@@ -1925,7 +2421,7 @@ const PRICE_ANALYSIS_PROMPT = `
   "recommendation": "この物件におすすめの価格設定についてのコメント"
 }
 
-物件情報を分析し、上記のJSON形式で回答してください。
+物件の所在地を考慮して地域係数を適用し、上記のJSON形式で回答してください。
 `;
 
 interface AirbnbPropertyInfo {
@@ -2105,25 +2601,64 @@ URL: ${propertyInfo.url}
         };
       }
 
-      // 3. エリア相場データを取得（直近30日の完了タスク）
-      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-      const recentTasksSnapshot = await db
-        .collection('tasks')
-        .where('status', '==', 'completed')
-        .where('createdAt', '>=', Timestamp.fromDate(thirtyDaysAgo))
-        .limit(50)
+      // 3. ホストの既存物件から位置情報を取得（市場価格計算用）
+      let marketPriceData: MarketPriceResult | null = null;
+      let areaStats = { avg: 0, min: 0, max: 0, count: 0 };
+
+      const hostPropertiesSnapshot = await db
+        .collection('properties')
+        .where('hostId', '==', hostId)
+        .limit(1)
         .get();
 
-      let areaStats = { avg: 0, min: 0, max: 0, count: 0 };
-      if (!recentTasksSnapshot.empty) {
-        const prices = recentTasksSnapshot.docs.map((doc) => doc.data().pricing?.amount || 0).filter((p) => p > 0);
-        if (prices.length > 0) {
+      if (!hostPropertiesSnapshot.empty) {
+        // ホストの既存物件から位置情報を使用
+        const existingProperty = hostPropertiesSnapshot.docs[0].data();
+        const lat = existingProperty.location?._latitude || existingProperty.location?.latitude;
+        const lng = existingProperty.location?._longitude || existingProperty.location?.longitude;
+
+        if (lat && lng) {
+          const bedrooms = propertyInfo.bedrooms || 2;
+          marketPriceData = await calculateMarketPrice(lat, lng, bedrooms);
+
           areaStats = {
-            avg: Math.round(prices.reduce((a, b) => a + b, 0) / prices.length),
-            min: Math.min(...prices),
-            max: Math.max(...prices),
-            count: prices.length,
+            avg: marketPriceData.adjustedPrice,
+            min: marketPriceData.priceRange.min,
+            max: marketPriceData.priceRange.max,
+            count: marketPriceData.sampleCount,
           };
+        }
+      }
+
+      // フォールバック: 位置情報がない場合は従来のロジック（ただし物件サイズでフィルタ）
+      if (!marketPriceData) {
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const bedrooms = propertyInfo.bedrooms || 2;
+        const bedroomCluster = getBedroomCluster(bedrooms);
+
+        const recentTasksSnapshot = await db
+          .collection('tasks')
+          .where('status', '==', 'completed')
+          .where('createdAt', '>=', Timestamp.fromDate(thirtyDaysAgo))
+          .limit(100)
+          .get();
+
+        // 同じ部屋数クラスターでフィルタ
+        const filteredTasks = recentTasksSnapshot.docs.filter(doc => {
+          const taskBedrooms = doc.data().bedrooms || 2;
+          return getBedroomCluster(taskBedrooms) === bedroomCluster;
+        });
+
+        if (filteredTasks.length > 0) {
+          const prices = filteredTasks.map(doc => doc.data().pricing?.amount || 0).filter(p => p > 0);
+          if (prices.length > 0) {
+            areaStats = {
+              avg: Math.round(prices.reduce((a, b) => a + b, 0) / prices.length),
+              min: Math.min(...prices),
+              max: Math.max(...prices),
+              count: prices.length,
+            };
+          }
         }
       }
 
@@ -2185,25 +2720,63 @@ export const refreshPropertyPricing = onCall(
         throw new HttpsError('permission-denied', 'Not authorized');
       }
 
-      // エリア相場を再取得
-      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-      const recentTasksSnapshot = await db
-        .collection('tasks')
-        .where('status', '==', 'completed')
-        .where('createdAt', '>=', Timestamp.fromDate(thirtyDaysAgo))
-        .limit(50)
+      // エリア相場を再取得（地域・物件サイズ・季節考慮）
+      let areaStats = { avg: 0, min: 0, max: 0, count: 0 };
+      let marketPriceData: MarketPriceResult | null = null;
+
+      // ホストの既存物件から位置情報を取得
+      const hostPropertiesSnapshot = await db
+        .collection('properties')
+        .where('hostId', '==', request.auth.uid)
+        .limit(1)
         .get();
 
-      let areaStats = { avg: 0, min: 0, max: 0, count: 0 };
-      if (!recentTasksSnapshot.empty) {
-        const prices = recentTasksSnapshot.docs.map((doc) => doc.data().pricing?.amount || 0).filter((p) => p > 0);
-        if (prices.length > 0) {
+      if (!hostPropertiesSnapshot.empty) {
+        const existingProperty = hostPropertiesSnapshot.docs[0].data();
+        const lat = existingProperty.location?._latitude || existingProperty.location?.latitude;
+        const lng = existingProperty.location?._longitude || existingProperty.location?.longitude;
+
+        if (lat && lng) {
+          const bedrooms = property.bedrooms || 2;
+          marketPriceData = await calculateMarketPrice(lat, lng, bedrooms);
+
           areaStats = {
-            avg: Math.round(prices.reduce((a, b) => a + b, 0) / prices.length),
-            min: Math.min(...prices),
-            max: Math.max(...prices),
-            count: prices.length,
+            avg: marketPriceData.adjustedPrice,
+            min: marketPriceData.priceRange.min,
+            max: marketPriceData.priceRange.max,
+            count: marketPriceData.sampleCount,
           };
+        }
+      }
+
+      // フォールバック
+      if (!marketPriceData) {
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const bedrooms = property.bedrooms || 2;
+        const bedroomCluster = getBedroomCluster(bedrooms);
+
+        const recentTasksSnapshot = await db
+          .collection('tasks')
+          .where('status', '==', 'completed')
+          .where('createdAt', '>=', Timestamp.fromDate(thirtyDaysAgo))
+          .limit(100)
+          .get();
+
+        const filteredTasks = recentTasksSnapshot.docs.filter(doc => {
+          const taskBedrooms = doc.data().bedrooms || 2;
+          return getBedroomCluster(taskBedrooms) === bedroomCluster;
+        });
+
+        if (filteredTasks.length > 0) {
+          const prices = filteredTasks.map(doc => doc.data().pricing?.amount || 0).filter(p => p > 0);
+          if (prices.length > 0) {
+            areaStats = {
+              avg: Math.round(prices.reduce((a, b) => a + b, 0) / prices.length),
+              min: Math.min(...prices),
+              max: Math.max(...prices),
+              count: prices.length,
+            };
+          }
         }
       }
 
@@ -3136,12 +3709,44 @@ async function createDraftCleaningTask(
   const isAutoPublish = settings.autoPublishTasks === true;
   const taskStatus = isAutoPublish ? 'open' : 'draft';
 
-  await db.collection('tasks').add({
+  // 市場価格を計算（位置情報、部屋数、季節を考慮）
+  let marketAverage = defaultFee;
+  let aiSuggestedPrice = defaultFee;
+  let priceRating = 3;
+  const bedrooms = property.bedrooms || 2;
+
+  const lat = property.location?._latitude || property.location?.latitude;
+  const lng = property.location?._longitude || property.location?.longitude;
+
+  if (lat && lng) {
+    try {
+      const marketPrice = await calculateMarketPrice(lat, lng, bedrooms, checkoutDate);
+      marketAverage = marketPrice.adjustedPrice;
+      aiSuggestedPrice = marketPrice.basePrice;
+
+      // 価格評価を計算（設定価格 vs 市場価格）
+      const ratio = defaultFee / marketAverage;
+      if (ratio >= 1.3) priceRating = 5;      // 30%以上高い = クルーにとって魅力的
+      else if (ratio >= 1.1) priceRating = 4; // 10-30%高い
+      else if (ratio >= 0.9) priceRating = 3; // ±10%（相場通り）
+      else if (ratio >= 0.7) priceRating = 2; // 10-30%低い
+      else priceRating = 1;                    // 30%以上低い
+
+      console.log(`[createDraftCleaningTask] Market price calculated: AI=${aiSuggestedPrice}, Market=${marketAverage}, Default=${defaultFee}, Rating=${priceRating}`);
+    } catch (err) {
+      console.error('[createDraftCleaningTask] Failed to calculate market price:', err);
+      // フォールバック: 従来のロジック
+      marketAverage = Math.round(defaultFee * 0.9);
+    }
+  }
+
+  const taskRef = await db.collection('tasks').add({
     propertyId,
     hostId: property.hostId,
     propertyName: property.name,
     address: property.address || '',
     geo: property.location || { latitude: 0, longitude: 0 },
+    bedrooms,  // 部屋数を保存（市場価格計算用）
     scheduledDate: checkoutTimestamp,
     checkoutTime: checkoutTime,
     cleaningStartTime: cleaningStartTime,
@@ -3151,8 +3756,9 @@ async function createDraftCleaningTask(
       currency: 'jpy',
       estimated_hours: 2,
     },
-    marketAverage: defaultFee ? Math.round(defaultFee * 0.85) : 4250,
-    priceRating: 3,
+    marketAverage,
+    aiSuggestedPrice,  // AI基準価格も保存（分析用）
+    priceRating,
     is_emergency: false,
     requires_photo_report: settings.requires_photo_report || false,
     notes: isAutoPublish ? '予約連動で自動作成・自動公開' : '予約連動で自動作成',
@@ -3166,6 +3772,20 @@ async function createDraftCleaningTask(
     createdAt: now,
     updatedAt: now,
   });
+
+  // 価格データポイントを記録（市場価格の自動調整用）
+  if (lat && lng && isAutoPublish) {
+    const seasonType = getSeasonType(checkoutDate);
+    await recordPriceDataPoint(
+      taskRef.id,
+      lat,
+      lng,
+      bedrooms,
+      aiSuggestedPrice,
+      defaultFee,
+      seasonType
+    );
+  }
 
   console.log(`[createDraftCleaningTask] Created ${taskStatus} task for ${propertyId} on ${checkoutDate.toISOString()} (cleaningStart: ${cleaningStartTime})`);
 

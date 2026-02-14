@@ -126,6 +126,8 @@ export async function checkHostStripeStatus() {
 export interface PublishTaskResult {
   success: boolean;
   taskId: string;
+  marketAverage?: number;
+  priceRating?: number;
 }
 
 export async function publishTask(params: {
@@ -141,6 +143,7 @@ export async function publishTask(params: {
   isEmergency: boolean;
   requiresPhotoReport?: boolean;
   notes?: string;
+  bedrooms?: number;
 }) {
   const fn = httpsCallable<typeof params, PublishTaskResult>(
     functions,
@@ -281,6 +284,42 @@ export async function getAnalyzedProperties(hostId: string) {
     { success: boolean; properties: AnalyzedProperty[] }
   >(functions, 'getAnalyzedProperties');
   const result = await fn({ hostId });
+  return result.data;
+}
+
+// ============================================
+// Market Pricing (自動調整型相場システム)
+// ============================================
+
+export type SeasonType = 'peak' | 'normal';
+
+export interface MarketPriceResult {
+  success: boolean;
+  basePrice: number;              // AI基準価格
+  adjustedPrice: number;          // 調整後の市場価格
+  adjustmentFactor: number;       // 適用された調整係数
+  confidence: number;             // 信頼度 (0-1)
+  priceRange: {
+    min: number;
+    max: number;
+  };
+  seasonType: SeasonType;
+  regionId: string;
+  sampleCount: number;
+  recommendation: string;
+}
+
+export async function getMarketPrice(params: {
+  lat: number;
+  lng: number;
+  bedrooms: number;
+  targetDate?: string;
+}) {
+  const fn = httpsCallable<typeof params, MarketPriceResult>(
+    functions,
+    'getMarketPrice'
+  );
+  const result = await fn(params);
   return result.data;
 }
 

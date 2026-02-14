@@ -292,12 +292,14 @@ async function calculateMarketPrice(
   // Clamp adjustment factor to reasonable range (0.6 - 1.5)
   adjustmentFactor = Math.max(0.6, Math.min(1.5, adjustmentFactor));
 
-  const adjustedPrice = Math.round(basePrice * adjustmentFactor / 100) * 100; // Round to 100 yen
+  // 50円単位でラウンド（心理的に自然な価格に）
+  const roundTo50 = (price: number) => Math.round(price / 50) * 50;
+  const adjustedPrice = roundTo50(basePrice * adjustmentFactor);
 
   // Calculate price range (±15%)
   const priceRange = {
-    min: Math.round(adjustedPrice * 0.85 / 100) * 100,
-    max: Math.round(adjustedPrice * 1.15 / 100) * 100,
+    min: roundTo50(adjustedPrice * 0.85),
+    max: roundTo50(adjustedPrice * 1.15),
   };
 
   // Generate recommendation

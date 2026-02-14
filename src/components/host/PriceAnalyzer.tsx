@@ -1,9 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { collection, query, where, getDocs, limit } from 'firebase/firestore';
+import { db } from '@/lib/firebase';
 import {
   analyzeAirbnbProperty,
   refreshPropertyPricing,
   getAnalyzedProperties,
+  getMarketPrice,
   type AnalyzedProperty,
+  type MarketPriceResult,
 } from '@/lib/functions';
 
 interface PriceAnalyzerProps {
@@ -11,14 +15,55 @@ interface PriceAnalyzerProps {
   onClose: () => void;
 }
 
+// 拡張された物件情報（リアルタイム市場価格を含む）
+interface PropertyWithMarketPrice extends AnalyzedProperty {
+  liveMarketPrice?: MarketPriceResult;
+  lastFetchedAt?: Date;
+}
+
+// ホストの登録済み物件の位置情報
+interface HostPropertyLocation {
+  lat: number;
+  lng: number;
+}
+
 export function PriceAnalyzer({ hostId, onClose }: PriceAnalyzerProps) {
   const [airbnbUrl, setAirbnbUrl] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [savedProperties, setSavedProperties] = useState<AnalyzedProperty[]>([]);
-  const [selectedProperty, setSelectedProperty] = useState<AnalyzedProperty | null>(null);
+  const [savedProperties, setSavedProperties] = useState<PropertyWithMarketPrice[]>([]);
+  const [selectedProperty, setSelectedProperty] = useState<PropertyWithMarketPrice | null>(null);
   const [isLoadingProperties, setIsLoadingProperties] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isFetchingLivePrice, setIsFetchingLivePrice] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hostLocation, setHostLocation] = useState<HostPropertyLocation | null>(null);
+
+  // ホストの登録済み物件から位置情報を取得
+  useEffect(() => {
+    async function loadHostLocation() {
+      try {
+        const q = query(
+          collection(db, 'properties'),
+          where('hostId', '==', hostId),
+          limit(1)
+        );
+        const snapshot = await getDocs(q);
+        if (!snapshot.empty) {
+          const propertyData = snapshot.docs[0].data();
+          const location = propertyData.location;
+          if (location) {
+            setHostLocation({
+              lat: location._latitude || location.latitude || 26.5,
+              lng: location._longitude || location.longitude || 127.9,
+            });
+          }
+        }
+      } catch (err) {
+        console.error('Failed to load host location:', err);
+      }
+    }
+    loadHostLocation();
+  }, [hostId]);
 
   // 保存済み物件を読み込み
   useEffect(() => {
@@ -34,6 +79,60 @@ export function PriceAnalyzer({ hostId, onClose }: PriceAnalyzerProps) {
     }
     loadProperties();
   }, [hostId]);
+
+  // 物件選択時にリアルタイム市場価格をフェッチ
+  const fetchLiveMarketPrice = useCallback(async (property: PropertyWithMarketPrice) => {
+    // 5分以内にフェッチ済みならキャッシュを使用
+    if (property.lastFetchedAt && (Date.now() - property.lastFetchedAt.getTime()) < 5 * 60 * 1000) {
+      return property;
+    }
+
+    // 位置情報: ホストの物件 > デフォルト（沖縄）
+    const lat = hostLocation?.lat || 26.5;
+    const lng = hostLocation?.lng || 127.9;
+
+    setIsFetchingLivePrice(true);
+    try {
+      const marketResult = await getMarketPrice({
+        lat,
+        lng,
+        bedrooms: property.bedrooms || 2,
+      });
+
+      const updated: PropertyWithMarketPrice = {
+        ...property,
+        liveMarketPrice: marketResult,
+        lastFetchedAt: new Date(),
+        // areaStatsも更新
+        areaStats: {
+          avg: marketResult.adjustedPrice,
+          min: marketResult.priceRange.min,
+          max: marketResult.priceRange.max,
+          count: marketResult.sampleCount,
+        },
+      };
+
+      // savedPropertiesも更新
+      setSavedProperties(prev =>
+        prev.map(p => p.id === property.id ? updated : p)
+      );
+
+      return updated;
+    } catch (err) {
+      console.error('Failed to fetch live market price:', err);
+      return property;
+    } finally {
+      setIsFetchingLivePrice(false);
+    }
+  }, [hostLocation]);
+
+  // 物件選択ハンドラー
+  const handleSelectProperty = useCallback(async (property: PropertyWithMarketPrice) => {
+    setSelectedProperty(property);
+    // 最新の市場価格を自動フェッチ
+    const updated = await fetchLiveMarketPrice(property);
+    setSelectedProperty(updated);
+  }, [fetchLiveMarketPrice]);
 
   // 新しいURLを分析
   const handleAnalyze = async () => {
@@ -242,8 +341,77 @@ export function PriceAnalyzer({ hostId, onClose }: PriceAnalyzerProps) {
                   </div>
                 </div>
 
-                {/* エリア相場 */}
-                {selectedProperty.areaStats && selectedProperty.areaStats.count > 0 && (
+                {/* リアルタイム市場価格 */}
+                <div className="bg-gradient-to-r from-blue-50 to-indigo-50 rounded-xl p-4 border border-blue-200">
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xl">📊</span>
+                      <span className="font-bold text-blue-700">リアルタイム市場価格</span>
+                      {isFetchingLivePrice && (
+                        <span className="animate-spin text-sm">⏳</span>
+                      )}
+                    </div>
+                    {selectedProperty.liveMarketPrice && (
+                      <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                        selectedProperty.liveMarketPrice.confidence >= 0.7
+                          ? 'bg-green-100 text-green-700'
+                          : selectedProperty.liveMarketPrice.confidence >= 0.4
+                          ? 'bg-yellow-100 text-yellow-700'
+                          : 'bg-gray-100 text-gray-600'
+                      }`}>
+                        信頼度: {Math.round(selectedProperty.liveMarketPrice.confidence * 100)}%
+                      </span>
+                    )}
+                  </div>
+
+                  {selectedProperty.liveMarketPrice ? (
+                    <>
+                      <div className="bg-white rounded-lg p-4 text-center mb-3">
+                        <p className="text-xs text-gray-500 mb-1">現在の市場適正価格</p>
+                        <p className="text-3xl font-bold text-blue-600">
+                          ¥{selectedProperty.liveMarketPrice.adjustedPrice.toLocaleString()}
+                        </p>
+                        <p className="text-sm text-gray-500 mt-1">
+                          ¥{selectedProperty.liveMarketPrice.priceRange.min.toLocaleString()}
+                          <span className="mx-1">〜</span>
+                          ¥{selectedProperty.liveMarketPrice.priceRange.max.toLocaleString()}
+                        </p>
+                      </div>
+
+                      {/* 調整情報 */}
+                      {selectedProperty.liveMarketPrice.adjustmentFactor !== 1.0 && (
+                        <div className={`text-sm p-2 rounded-lg mb-2 ${
+                          selectedProperty.liveMarketPrice.adjustmentFactor < 1
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-green-50 text-green-700'
+                        }`}>
+                          {selectedProperty.liveMarketPrice.adjustmentFactor < 1 ? '📉' : '📈'}
+                          {' '}AI基準価格 ¥{selectedProperty.liveMarketPrice.basePrice.toLocaleString()} から
+                          {selectedProperty.liveMarketPrice.adjustmentFactor < 1
+                            ? ` ${Math.round((1 - selectedProperty.liveMarketPrice.adjustmentFactor) * 100)}%下方調整`
+                            : ` ${Math.round((selectedProperty.liveMarketPrice.adjustmentFactor - 1) * 100)}%上方調整`
+                          }
+                        </div>
+                      )}
+
+                      <p className="text-xs text-blue-600">
+                        💡 {selectedProperty.liveMarketPrice.recommendation}
+                      </p>
+
+                      <p className="text-xs text-gray-400 text-center mt-2">
+                        {selectedProperty.liveMarketPrice.sampleCount}件の取引データに基づく
+                        {selectedProperty.liveMarketPrice.seasonType === 'peak' ? ' | 🔥 繁忙期価格' : ''}
+                      </p>
+                    </>
+                  ) : (
+                    <div className="text-center py-4 text-gray-400">
+                      <p className="animate-pulse">市場価格を取得中...</p>
+                    </div>
+                  )}
+                </div>
+
+                {/* エリア相場（従来のデータ - 参考用） */}
+                {selectedProperty.areaStats && selectedProperty.areaStats.count > 0 && !selectedProperty.liveMarketPrice && (
                   <div className="bg-emerald-50 rounded-xl p-4">
                     <div className="flex items-center justify-between mb-2">
                       <div className="flex items-center gap-2">
@@ -304,7 +472,7 @@ export function PriceAnalyzer({ hostId, onClose }: PriceAnalyzerProps) {
                 {savedProperties.map((property) => (
                   <button
                     key={property.id}
-                    onClick={() => setSelectedProperty(property)}
+                    onClick={() => handleSelectProperty(property)}
                     className={`w-full p-3 rounded-xl text-left transition-all ${
                       selectedProperty?.id === property.id
                         ? 'bg-emerald-100 border-2 border-emerald-300'

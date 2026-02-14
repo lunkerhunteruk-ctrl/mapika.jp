@@ -323,6 +323,29 @@ export async function getMarketPrice(params: {
   return result.data;
 }
 
+export interface ApplyLatestPriceResult {
+  success: boolean;
+  taskId: string;
+  previousPrice: number;
+  newPrice: number;
+  marketAverage: number;
+  priceRange: { min: number; max: number };
+  seasonType: SeasonType;
+  confidence: number;
+}
+
+/**
+ * タスクに最新の市場価格をワンタップで適用
+ */
+export async function applyLatestPriceToTask(taskId: string) {
+  const fn = httpsCallable<{ taskId: string }, ApplyLatestPriceResult>(
+    functions,
+    'applyLatestPriceToTask'
+  );
+  const result = await fn({ taskId });
+  return result.data;
+}
+
 // ============================================
 // Cleaning Operations
 // ============================================

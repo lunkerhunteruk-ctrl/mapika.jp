@@ -134,16 +134,83 @@ function decodeGeohashBounds(geohash: string): { minLat: number; maxLat: number;
   return { minLat, maxLat, minLng, maxLng };
 }
 
-// Determine season type
+// 日本の祝日・繁忙期判定（より詳細）
 function getSeasonType(date?: Date): SeasonType {
   const d = date || new Date();
   const month = d.getMonth() + 1;
   const day = d.getDate();
+  const dayOfWeek = d.getDay(); // 0=日, 6=土
 
-  // Peak seasons: July-September, December-January, Golden Week
-  if ([7, 8, 9, 12, 1].includes(month)) return 'peak';
-  if (month === 4 && day >= 25) return 'peak'; // GW start
-  if (month === 5 && day <= 10) return 'peak'; // GW end
+  // === 確定の繁忙期 ===
+
+  // 年末年始 (12/28 - 1/5) - 最も高い
+  if ((month === 12 && day >= 28) || (month === 1 && day <= 5)) return 'peak';
+
+  // お盆 (8/10 - 8/17)
+  if (month === 8 && day >= 10 && day <= 17) return 'peak';
+
+  // ゴールデンウィーク (4/27 - 5/7)
+  if ((month === 4 && day >= 27) || (month === 5 && day <= 7)) return 'peak';
+
+  // シルバーウィーク (9月第3週 - 概算: 9/14-9/24)
+  if (month === 9 && day >= 14 && day <= 24) return 'peak';
+
+  // === 月単位の繁忙期 ===
+
+  // 夏休みシーズン (7/20 - 8/31)
+  if ((month === 7 && day >= 20) || month === 8) return 'peak';
+
+  // 春休み (3/20 - 4/7)
+  if ((month === 3 && day >= 20) || (month === 4 && day <= 7)) return 'peak';
+
+  // 冬休み (12/20 - 1/10)
+  if ((month === 12 && day >= 20) || (month === 1 && day <= 10)) return 'peak';
+
+  // === 三連休の判定 ===
+  // 日本の祝日リスト (2024-2026)
+  const jpHolidays = [
+    // 2024
+    '01-08', // 成人の日
+    '02-11', '02-12', // 建国記念日
+    '02-23', // 天皇誕生日
+    '03-20', // 春分の日
+    '07-15', // 海の日
+    '08-11', '08-12', // 山の日
+    '09-16', // 敬老の日
+    '09-22', '09-23', // 秋分の日
+    '10-14', // スポーツの日
+    '11-03', '11-04', // 文化の日
+    '11-23', // 勤労感謝の日
+    // 2025
+    '01-13', // 成人の日
+    '07-21', // 海の日
+    '10-13', // スポーツの日
+    '11-24', // 勤労感謝の日振替
+    // 2026
+    '01-12', // 成人の日
+    '07-20', // 海の日
+    '10-12', // スポーツの日
+  ];
+
+  const mmdd = `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+
+  // 祝日当日
+  if (jpHolidays.includes(mmdd)) return 'peak';
+
+  // 三連休の前後日チェック（土日 + 祝日隣接）
+  if (dayOfWeek === 0 || dayOfWeek === 6) {
+    const prevDay = new Date(d);
+    prevDay.setDate(day - 1);
+    const nextDay = new Date(d);
+    nextDay.setDate(day + 1);
+    const prevMmdd = `${String(prevDay.getMonth() + 1).padStart(2, '0')}-${String(prevDay.getDate()).padStart(2, '0')}`;
+    const nextMmdd = `${String(nextDay.getMonth() + 1).padStart(2, '0')}-${String(nextDay.getDate()).padStart(2, '0')}`;
+
+    if (jpHolidays.includes(prevMmdd) || jpHolidays.includes(nextMmdd)) {
+      return 'peak';
+    }
+  }
+
   return 'normal';
 }
 
@@ -481,6 +548,96 @@ export const getMarketPrice = onCall(
     } catch (error) {
       console.error('[getMarketPrice] Error:', error);
       throw new HttpsError('internal', 'Failed to calculate market price');
+    }
+  }
+);
+
+/**
+ * タスクに最新の市場価格を適用（ワンタップ更新）
+ * draft/open ステータスのタスクのみ更新可能
+ */
+export const applyLatestPriceToTask = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{ taskId: string }>) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'User must be authenticated');
+    }
+
+    const { taskId } = request.data;
+
+    try {
+      const taskRef = db.collection('tasks').doc(taskId);
+      const taskDoc = await taskRef.get();
+
+      if (!taskDoc.exists) {
+        throw new HttpsError('not-found', 'Task not found');
+      }
+
+      const task = taskDoc.data()!;
+
+      // オーナーのみ実行可能
+      if (task.hostId !== request.auth.uid) {
+        throw new HttpsError('permission-denied', 'Not authorized');
+      }
+
+      // draft/open のみ更新可能
+      if (!['draft', 'open'].includes(task.status)) {
+        throw new HttpsError('failed-precondition', 'Can only update draft or open tasks');
+      }
+
+      // 位置情報を取得
+      const lat = task.geo?._latitude || task.geo?.latitude;
+      const lng = task.geo?._longitude || task.geo?.longitude;
+
+      if (!lat || !lng) {
+        throw new HttpsError('failed-precondition', 'Task has no location data');
+      }
+
+      // タスクの予定日を取得
+      const scheduledDate = task.scheduledDate?.toDate() || new Date();
+      const bedrooms = task.bedrooms || 2;
+
+      // 最新の市場価格を計算
+      const marketPrice = await calculateMarketPrice(lat, lng, bedrooms, scheduledDate);
+
+      // 50円単位でラウンドされた価格
+      const newPrice = marketPrice.adjustedPrice;
+
+      // 価格評価を再計算
+      let priceRating = 3;
+      const ratio = newPrice / marketPrice.adjustedPrice;
+      if (ratio >= 1.3) priceRating = 5;
+      else if (ratio >= 1.1) priceRating = 4;
+      else if (ratio >= 0.9) priceRating = 3;
+      else if (ratio >= 0.7) priceRating = 2;
+      else priceRating = 1;
+
+      // タスクを更新
+      await taskRef.update({
+        'pricing.amount': newPrice,
+        marketAverage: newPrice,
+        aiSuggestedPrice: marketPrice.basePrice,
+        priceRating,
+        priceLastUpdatedAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
+
+      console.log(`[applyLatestPriceToTask] Task ${taskId} updated: ¥${task.pricing?.amount} → ¥${newPrice}`);
+
+      return {
+        success: true,
+        taskId,
+        previousPrice: task.pricing?.amount,
+        newPrice,
+        marketAverage: marketPrice.adjustedPrice,
+        priceRange: marketPrice.priceRange,
+        seasonType: marketPrice.seasonType,
+        confidence: marketPrice.confidence,
+      };
+    } catch (error) {
+      console.error('[applyLatestPriceToTask] Error:', error);
+      if (error instanceof HttpsError) throw error;
+      throw new HttpsError('internal', 'Failed to apply latest price');
     }
   }
 );

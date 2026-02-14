@@ -74,8 +74,81 @@ export async function cancelPaymentIntent(paymentIntentId: string) {
 }
 
 // ============================================
+// Host Stripe Customer (決済用)
+// ============================================
+
+export interface CreateHostStripeCustomerResult {
+  customerId: string;
+}
+
+export async function createHostStripeCustomer(email: string, name?: string) {
+  const fn = httpsCallable<
+    { email: string; name?: string },
+    CreateHostStripeCustomerResult
+  >(functions, 'createHostStripeCustomer');
+  const result = await fn({ email, name });
+  return result.data;
+}
+
+export interface CreateHostSetupIntentResult {
+  clientSecret: string;
+}
+
+export async function createHostSetupIntent() {
+  const fn = httpsCallable<Record<string, never>, CreateHostSetupIntentResult>(
+    functions,
+    'createHostSetupIntent'
+  );
+  const result = await fn({});
+  return result.data;
+}
+
+export interface HostStripeStatus {
+  hasCustomer: boolean;
+  hasPaymentMethod: boolean;
+  customerId: string | null;
+  paymentMethodId?: string | null;
+}
+
+export async function checkHostStripeStatus() {
+  const fn = httpsCallable<Record<string, never>, HostStripeStatus>(
+    functions,
+    'checkHostStripeStatus'
+  );
+  const result = await fn({});
+  return result.data;
+}
+
+// ============================================
 // Task Operations
 // ============================================
+
+export interface PublishTaskResult {
+  success: boolean;
+  taskId: string;
+}
+
+export async function publishTask(params: {
+  propertyId: string;
+  propertyName: string;
+  address: string;
+  geo: { lat: number; lng: number };
+  scheduledDate: string;
+  checkoutTime: string;
+  cleaningStartTime?: string;
+  pricing: { model: string; amount: number; currency: string; estimated_hours?: number };
+  marketAverage?: number;
+  isEmergency: boolean;
+  requiresPhotoReport?: boolean;
+  notes?: string;
+}) {
+  const fn = httpsCallable<typeof params, PublishTaskResult>(
+    functions,
+    'publishTask'
+  );
+  const result = await fn(params);
+  return result.data;
+}
 
 export interface CancelTaskResult {
   success: boolean;
@@ -101,6 +174,8 @@ export async function cancelTask(
 export interface MatchTaskResult {
   success: boolean;
   crewStripeAccountId: string;
+  paymentIntentId?: string;
+  paymentStatus?: string;
 }
 
 export async function matchTask(taskId: string, crewId: string) {
@@ -216,18 +291,21 @@ export async function getAnalyzedProperties(hostId: string) {
 export interface StartCleaningResult {
   success: boolean;
   startedAt: string;
+  paymentIntentId?: string;
+  paymentStatus?: string;
 }
 
 export async function startCleaning(
   taskId: string,
   crewId: string,
-  location?: { lat: number; lng: number }
+  location?: { lat: number; lng: number },
+  entrancePhotoUrl?: string
 ) {
   const fn = httpsCallable<
-    { taskId: string; crewId: string; location?: { lat: number; lng: number } },
+    { taskId: string; crewId: string; location?: { lat: number; lng: number }; entrancePhotoUrl?: string },
     StartCleaningResult
   >(functions, 'startCleaning');
-  const result = await fn({ taskId, crewId, location });
+  const result = await fn({ taskId, crewId, location, entrancePhotoUrl });
   return result.data;
 }
 
@@ -283,5 +361,89 @@ export async function acknowledgeIssueReport(reportId: string, comment?: string)
     { success: boolean }
   >(functions, 'acknowledgeIssueReport');
   const result = await fn({ reportId, comment });
+  return result.data;
+}
+
+// ============================================
+// iCal Integration
+// ============================================
+
+export interface SyncIcalResult {
+  success: boolean;
+  syncedCount: number;
+  lastSynced: string;
+}
+
+export async function manualSyncIcal(propertyId: string) {
+  const fn = httpsCallable<
+    { propertyId: string },
+    SyncIcalResult
+  >(functions, 'manualSyncIcal');
+  const result = await fn({ propertyId });
+  return result.data;
+}
+
+// ============================================
+// Referral & Credit System
+// ============================================
+
+export interface RegisterReferralResult {
+  success: boolean;
+  referrerId: string;
+  message: string;
+}
+
+export async function registerWithReferralCode(referralCode: string) {
+  const fn = httpsCallable<
+    { referralCode: string },
+    RegisterReferralResult
+  >(functions, 'registerWithReferralCode');
+  const result = await fn({ referralCode });
+  return result.data;
+}
+
+export interface CreditUsageResult {
+  creditBalance: number;
+  maxUsable: number;
+  usableAmount: number;
+  taskAmount: number;
+}
+
+export async function calculateCreditUsage(taskId: string) {
+  const fn = httpsCallable<
+    { taskId: string },
+    CreditUsageResult
+  >(functions, 'calculateCreditUsage');
+  const result = await fn({ taskId });
+  return result.data;
+}
+
+export interface StartCleaningWithCreditResult {
+  success: boolean;
+  startedAt: string;
+  paymentIntentId: string;
+  paymentStatus: string;
+  creditUsed: number;
+  crewPayout: number;
+}
+
+export async function startCleaningWithCredit(
+  taskId: string,
+  crewId: string,
+  creditToUse: number,
+  location?: { lat: number; lng: number },
+  entrancePhotoUrl?: string
+) {
+  const fn = httpsCallable<
+    {
+      taskId: string;
+      crewId: string;
+      creditToUse: number;
+      location?: { lat: number; lng: number };
+      entrancePhotoUrl?: string;
+    },
+    StartCleaningWithCreditResult
+  >(functions, 'startCleaningWithCredit');
+  const result = await fn({ taskId, crewId, creditToUse, location, entrancePhotoUrl });
   return result.data;
 }

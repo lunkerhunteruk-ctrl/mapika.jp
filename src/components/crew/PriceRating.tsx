@@ -5,14 +5,14 @@ export type PriceRatingLevel = 1 | 2 | 3 | 4 | 5;
 
 export interface PriceRatingInfo {
   level: PriceRatingLevel;
-  stars: string;
+  stars: number;
   label: string;
   labelShort: string;
   description: string;
   color: string;
   bgColor: string;
   borderColor: string;
-  emoji: string;
+  iconType: 'fire' | 'sparkle' | 'thumbsup' | 'book' | 'handshake' | 'clipboard';
 }
 
 // 相場比率から評価レベルを計算
@@ -35,63 +35,71 @@ export function getPriceRatingFromAmount(
   return calculatePriceRating(ratio);
 }
 
+/**
+ * カラースキーム（Fortniteスタイル - マップマーカーと統一）
+ * ⭐1-2: スレートグレー（相場以下）
+ * ⭐3: グリーン（相場通り・ブランドカラー）
+ * ⭐4: ブルー（好条件）
+ * ⭐5: ゴールド（最高条件）
+ */
+
 // 評価レベルから詳細情報を取得
 export function getPriceRatingInfo(level: PriceRatingLevel): PriceRatingInfo {
   const ratings: Record<PriceRatingLevel, PriceRatingInfo> = {
     5: {
       level: 5,
-      stars: '★★★★★',
-      label: '絶好の条件！',
-      labelShort: '超高',
-      description: '相場より大幅に高い報酬です。早い者勝ち！',
-      color: 'text-amber-600',
+      stars: 5,
+      label: '🟡 お宝案件',
+      labelShort: 'お宝',
+      description: '激レア高報酬！相場より大幅に高い。早い者勝ち！',
+      color: 'text-amber-600',       // ゴールド
       bgColor: 'bg-amber-50',
       borderColor: 'border-amber-400',
-      emoji: '🔥',
+      iconType: 'fire',
     },
     4: {
       level: 4,
-      stars: '★★★★☆',
-      label: '好条件',
-      labelShort: '高め',
-      description: '相場より高めの報酬設定です',
-      color: 'text-emerald-600',
-      bgColor: 'bg-emerald-50',
-      borderColor: 'border-emerald-300',
-      emoji: '✨',
+      stars: 4,
+      label: '🔵 好条件',
+      labelShort: '好条件',
+      description: '相場より高め。狙い目の案件です',
+      color: 'text-blue-600',        // ブルー
+      bgColor: 'bg-blue-50',
+      borderColor: 'border-blue-400',
+      iconType: 'sparkle',
     },
     3: {
       level: 3,
-      stars: '★★★☆☆',
-      label: '適正価格',
-      labelShort: '適正',
-      description: '相場通りの標準的な報酬です',
-      color: 'text-blue-600',
-      bgColor: 'bg-blue-50',
-      borderColor: 'border-blue-300',
-      emoji: '👍',
+      stars: 3,
+      label: '🟢 標準',
+      labelShort: '標準',
+      description: '相場通りの報酬。安定した案件です',
+      color: 'text-emerald-600',     // グリーン（ブランドカラー）
+      bgColor: 'bg-emerald-50',
+      borderColor: 'border-emerald-400',
+      iconType: 'thumbsup',
     },
     2: {
       level: 2,
-      stars: '★★☆☆☆',
-      label: '経験重視',
-      labelShort: 'やや低',
-      description: '実績作りにおすすめの案件です',
-      color: 'text-gray-600',
-      bgColor: 'bg-gray-50',
-      borderColor: 'border-gray-300',
-      emoji: '📚',
+      stars: 2,
+      label: '🩶 お手軽',
+      labelShort: 'お手軽',
+      description: '近場でサクッと。経験を積みたい方に',
+      color: 'text-slate-600',       // スレートグレー
+      bgColor: 'bg-slate-50',
+      borderColor: 'border-slate-300',
+      iconType: 'book',
     },
     1: {
       level: 1,
-      stars: '★☆☆☆☆',
-      label: 'お手伝い案件',
-      labelShort: '低め',
-      description: '近場で時間がある時に',
-      color: 'text-gray-500',
-      bgColor: 'bg-gray-50',
-      borderColor: 'border-gray-200',
-      emoji: '🤝',
+      stars: 1,
+      label: '🩶 お手軽',
+      labelShort: 'お手軽',
+      description: '近場でサクッと。スキマ時間に',
+      color: 'text-slate-500',       // スレートグレー
+      bgColor: 'bg-slate-50',
+      borderColor: 'border-slate-300',
+      iconType: 'handshake',
     },
   };
 
@@ -127,8 +135,15 @@ export function PriceRatingBadge({
         ${sizeClasses[size]}
       `}
     >
-      <span>{info.emoji}</span>
-      {showStars && <span className="text-amber-500">{info.stars}</span>}
+      {showStars && (
+        <span className="flex items-center text-amber-500">
+          {Array.from({ length: info.stars }).map((_, i) => (
+            <svg key={i} className={size === 'sm' ? 'w-3 h-3' : size === 'md' ? 'w-3.5 h-3.5' : 'w-4 h-4'} fill="currentColor" viewBox="0 0 24 24">
+              <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+            </svg>
+          ))}
+        </span>
+      )}
       {showLabel && <span>{size === 'sm' ? info.labelShort : info.label}</span>}
     </span>
   );
@@ -151,10 +166,15 @@ export function PriceRatingCard({ level, amount, marketAverage }: PriceRatingCar
     <div className={`rounded-xl p-4 ${info.bgColor} border-2 ${info.borderColor}`}>
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-2">
-          <span className="text-2xl">{info.emoji}</span>
           <div>
             <p className={`font-bold ${info.color}`}>{info.label}</p>
-            <p className="text-amber-500 text-sm">{info.stars}</p>
+            <div className="flex items-center gap-0.5 text-amber-500">
+              {Array.from({ length: info.stars }).map((_, i) => (
+                <svg key={i} className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
+                  <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+                </svg>
+              ))}
+            </div>
           </div>
         </div>
         {percentDiff !== null && (
@@ -177,12 +197,19 @@ export function PriceRatingCard({ level, amount, marketAverage }: PriceRatingCar
   );
 }
 
-// フィルター用の選択肢
+// フィルター用の選択肢（カラースキーム対応）
+// value: -1 は ★1-2（お手軽）を表す特別な値
 export const PRICE_RATING_FILTER_OPTIONS = [
-  { value: 0, label: 'すべて', emoji: '📋' },
-  { value: 5, label: '★5 絶好', emoji: '🔥' },
-  { value: 4, label: '★4 好条件', emoji: '✨' },
-  { value: 3, label: '★3 適正', emoji: '👍' },
-  { value: 2, label: '★2 経験', emoji: '📚' },
-  { value: 1, label: '★1 お手伝い', emoji: '🤝' },
+  { value: 0, label: 'すべて', labelLong: 'すべての案件', iconType: 'clipboard' as const, color: null },
+  { value: 5, label: '🟡 お宝', labelLong: '🟡 お宝案件（激レア高報酬）', iconType: 'fire' as const, color: '#F59E0B' },
+  { value: 4, label: '🔵 好条件', labelLong: '🔵 好条件（相場より高め）', iconType: 'sparkle' as const, color: '#3B82F6' },
+  { value: 3, label: '🟢 標準', labelLong: '🟢 標準（相場通り）', iconType: 'thumbsup' as const, color: '#00BF00' },
+  { value: -1, label: '🩶 お手軽', labelLong: '🩶 お手軽（近場でサクッと）', iconType: 'book' as const, color: '#708090' },
 ];
+
+// フィルタリング関数
+export function filterByPriceRating(taskRating: number, filterValue: number): boolean {
+  if (filterValue === 0) return true; // すべて
+  if (filterValue === -1) return taskRating <= 2; // ★1-2（お手軽）
+  return taskRating === filterValue; // 完全一致
+}

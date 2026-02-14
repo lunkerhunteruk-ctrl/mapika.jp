@@ -25,6 +25,7 @@ export interface CrewCapabilities {
   can_emergency_response: boolean;
   can_restock_supplies: boolean;
   transportation: TransportationType;
+  has_smartphone_camera: boolean; // スマホカメラで写真レポート可能か
 }
 
 export interface UserStats {
@@ -32,6 +33,33 @@ export interface UserStats {
   review_count: number;
   jobs_completed: number;
   cancel_count: number; // キャンセル回数
+}
+
+// 紹介クレジット関連
+export interface ReferralInfo {
+  referralCode: string;           // このユーザーの紹介コード（UID先頭8文字大文字）
+  referredBy?: string;            // 紹介してくれたユーザーのUID
+  referredByCode?: string;        // 使用した紹介コード
+  referralBonusAwarded?: boolean; // 紹介ボーナス付与済みか（初回仕事完了時）
+  referredUsers: string[];        // このユーザーが紹介したユーザーのUID一覧
+  totalReferralCreditsEarned: number; // 紹介で獲得した累計クレジット
+}
+
+export interface CreditBalance {
+  amount: number;                 // 現在のクレジット残高（円）
+  lastUpdatedAt: Timestamp;
+}
+
+export interface CreditTransaction {
+  id: string;
+  userId: string;
+  type: 'referral_bonus' | 'referred_bonus' | 'credit_used';
+  amount: number;                 // 正: 獲得、負: 使用
+  balanceAfter: number;           // 取引後の残高
+  description: string;
+  relatedTaskId?: string;
+  relatedUserId?: string;         // 紹介関連の場合、相手のUID
+  createdAt: Timestamp;
 }
 
 export interface User {
@@ -42,6 +70,8 @@ export interface User {
   profile: UserProfile;
   crew_capabilities?: CrewCapabilities;
   stats: UserStats;
+  referral?: ReferralInfo;        // 紹介情報
+  creditBalance?: CreditBalance;  // クレジット残高
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -50,9 +80,76 @@ export interface User {
 // Property Types
 // ============================================
 
+// デフォルトの清掃チェックリスト項目
+export const DEFAULT_CLEANING_CHECKLIST = {
+  garbage: [
+    { id: 'garbage_disposal', label: 'ゴミ捨て完了', default: true },
+    { id: 'garbage_bag_replace', label: 'ゴミ箱に新しい袋をセット', default: true },
+    { id: 'garbage_separation', label: '分別ゴミの確認', default: false },
+  ],
+  supplies: [
+    { id: 'toilet_paper', label: 'トイレットペーパー補充', default: true },
+    { id: 'tissue', label: 'ティッシュ補充', default: true },
+    { id: 'shampoo', label: 'シャンプー・ボディソープ補充', default: true },
+    { id: 'detergent', label: '洗剤類補充', default: false },
+    { id: 'garbage_bags', label: 'ゴミ袋補充', default: false },
+  ],
+  appliances: [
+    { id: 'aircon_off', label: 'エアコンOFF（または設定温度）', default: true },
+    { id: 'lights_off', label: '照明全OFF', default: true },
+    { id: 'tv_off', label: 'テレビOFF', default: true },
+    { id: 'water_heater', label: '給湯器の確認', default: false },
+    { id: 'ventilation_off', label: '換気扇OFF', default: false },
+  ],
+  security: [
+    { id: 'windows_locked', label: '窓の施錠確認', default: true },
+    { id: 'balcony_locked', label: 'ベランダ/バルコニー施錠', default: false },
+    { id: 'door_locked', label: '玄関ドア施錠確認', default: true },
+  ],
+  linen: [
+    { id: 'sheets_changed', label: 'シーツ交換済み', default: true },
+    { id: 'towels_changed', label: 'タオル交換・セット完了', default: true },
+    { id: 'pillow_covers', label: '枕カバー交換', default: false },
+  ],
+  other: [
+    { id: 'lost_items', label: '忘れ物確認', default: true },
+    { id: 'fridge_check', label: '冷蔵庫内確認', default: false },
+    { id: 'dishes_done', label: '食器洗い・片付け完了', default: false },
+  ],
+} as const;
+
+export type ChecklistCategory = keyof typeof DEFAULT_CLEANING_CHECKLIST;
+
+export interface ChecklistItem {
+  id: string;
+  label: string;
+  enabled: boolean;
+  isCustom?: boolean;
+}
+
+export interface CleaningChecklist {
+  garbage: ChecklistItem[];
+  supplies: ChecklistItem[];
+  appliances: ChecklistItem[];
+  security: ChecklistItem[];
+  linen: ChecklistItem[];
+  other: ChecklistItem[];
+}
+
 export interface PropertySettings {
   defaultCheckoutTime: string;
+  cleaningStartTime?: string;  // デフォルト清掃開始時間（固定時刻）
+  cleaningStartOffset?: {      // チェックアウトからのオフセット
+    hours: number;
+    minutes: number;
+  };
+  useOffsetForCleaningStart?: boolean;  // オフセット方式を使用するか
   required_supplies: string[];
+  requires_photo_report: boolean; // 清掃レポート写真必須か
+  autoCreateTasks?: boolean;  // iCal同期時に自動でタスク下書き作成
+  autoPublishTasks?: boolean; // 自動で募集開始まで行う（完全自動化）
+  defaultCleaningFee?: number;  // デフォルト清掃料金
+  cleaningChecklist?: CleaningChecklist;  // カスタマイズされたチェックリスト
 }
 
 export interface PropertyPhoto {
@@ -60,12 +157,22 @@ export interface PropertyPhoto {
   uploadedAt: string;
 }
 
+// iCalソース設定
+export interface ICalSource {
+  url: string;
+  source: 'airbnb' | 'booking' | 'vrbo' | 'other';
+  label?: string;  // 表示用ラベル（例: "Airbnb メイン"）
+  lastSynced?: Timestamp;
+  lastError?: string;
+}
+
 export interface Property {
   id: string;
   hostId: string;
   name: string;
   location: GeoPoint;
-  icalUrl: string;
+  icalUrl: string;  // 後方互換性のため維持（単一URLの場合）
+  icalSources?: ICalSource[];  // 複数iCal URL対応
   settings: PropertySettings;
   photos?: PropertyPhoto[];  // 物件写真（最大6枚、1000x1000 JPEG）
   createdAt: Timestamp;
@@ -77,6 +184,7 @@ export interface Property {
 // ============================================
 
 export type TaskStatus =
+  | 'draft'       // 下書き（iCal連動で自動作成）
   | 'open'        // 募集中
   | 'matched'     // マッチング済み（Auth済み）
   | 'in_progress' // 作業中
@@ -116,14 +224,24 @@ export interface Task {
   pricing: TaskPricing;
   payment?: TaskPayment;
   is_emergency: boolean;
+  requires_photo_report: boolean;     // 写真レポート必須か
   geo: GeoPoint;
   assignedCrewId: string | null;
   matchedAt: Timestamp | null;        // マッチング日時（Grace Period計算用）
+  startedAt?: Timestamp | null;       // 清掃開始日時
+  reviewStartedAt?: Timestamp | null; // 写真提出・レビュー開始日時
   scheduledDate: Timestamp;
   checkoutTime: string;
+  cleaningStartTime?: string;         // 清掃開始時刻
+  entrancePhotoUrl?: string | null;   // 到着時の玄関写真URL
+  startLocation?: { lat: number; lng: number } | null; // 開始時の位置情報
   notes?: string;
   cancelInfo?: TaskCancelInfo;        // キャンセル情報
   repostedCount: number;              // 再募集回数
+  cleaningChecklist?: CleaningChecklist;  // 物件から引き継いだチェックリスト
+  completedChecklistItems?: string[]; // クルーが完了したチェック項目ID
+  hostReviewed?: boolean;             // ホストがクルーを評価済みか
+  crewReviewed?: boolean;             // クルーがホストを評価済みか
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -155,15 +273,38 @@ export interface Review {
 // Chat Types
 // ============================================
 
+export interface ChatThread {
+  id: string;  // taskId をそのまま使用
+  taskId: string;
+  propertyId: string;
+  propertyName: string;
+  hostId: string;
+  crewId: string;
+  crewName: string;
+  crewAvatar?: string;
+  taskDate: Timestamp;  // scheduledDate
+  taskStatus: TaskStatus;
+  lastMessage?: string;
+  lastMessageAt?: Timestamp;
+  lastMessageSenderId?: string;
+  unreadCountHost: number;
+  unreadCountCrew: number;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
 export interface ChatMessage {
   id: string;
   taskId: string;
+  threadId: string;  // ChatThread.id と同じ (= taskId)
   senderId: string;
   senderName: string;
   senderAvatar?: string;
+  senderRole: 'host' | 'crew';
   text: string;
   type: 'text' | 'image' | 'system';
   imageUrl?: string;
+  read: boolean;
   timestamp: Timestamp;
 }
 
@@ -210,6 +351,81 @@ export interface StripeAccountInfo {
   onboardingComplete: boolean;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+// ============================================
+// Reservation Types (iCal統合)
+// ============================================
+
+export interface Reservation {
+  id: string;
+  propertyId: string;
+  guestName?: string;
+  guestCount?: number;
+  checkIn: Timestamp;
+  checkOut: Timestamp;
+  source: 'airbnb' | 'booking' | 'manual';
+  icalEventId?: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface CleaningPhoto {
+  id: string;
+  taskId: string;
+  area: 'bathroom' | 'kitchen' | 'living' | 'bedroom' | 'entrance' | 'balcony' | 'other';
+  url: string;
+  thumbnailUrl?: string;
+  uploadedAt: Timestamp;
+  uploadedBy: string;
+  aiAnalysis?: {
+    cleanliness: number;
+    issues: string[];
+    confidence: number;
+  };
+  location?: { lat: number; lng: number };
+  metadata?: {
+    width: number;
+    height: number;
+    takenAt?: Timestamp;
+  };
+}
+
+export interface IssueReport {
+  id: string;
+  taskId: string;
+  propertyId: string;
+  reportedBy: string;
+  reportedAt: Timestamp;
+  category: 'damage' | 'malfunction' | 'missing_item' | 'cleanliness' | 'safety' | 'other';
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  title: string;
+  description: string;
+  photos: { id: string; url: string; thumbnailUrl?: string }[];
+  aiAnalysis?: {
+    detectedIssue: string;
+    suggestedAction: string;
+    estimatedCost?: number;
+  };
+  status: 'pending' | 'acknowledged' | 'in_progress' | 'resolved';
+  ownerComment?: string;
+  resolvedAt?: Timestamp | null;
+}
+
+export interface AIAnalysisResult {
+  id: string;
+  taskId: string;
+  analyzedAt: Timestamp;
+  overallScore: number;
+  approved: boolean;
+  areaScores: {
+    bathroom?: { score: number; issues: string[] };
+    kitchen?: { score: number; issues: string[] };
+    living?: { score: number; issues: string[] };
+    bedroom?: { score: number; issues: string[] };
+  };
+  feedback: string;
+  suggestedImprovements?: string[];
 }
 
 // ============================================

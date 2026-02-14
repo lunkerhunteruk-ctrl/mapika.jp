@@ -5,7 +5,8 @@
  */
 
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { onCall, HttpsError, CallableRequest } from 'firebase-functions/v2/https';
+import { onCall, onRequest, HttpsError, CallableRequest } from 'firebase-functions/v2/https';
+import { onDocumentUpdated } from 'firebase-functions/v2/firestore';
 import { defineSecret } from 'firebase-functions/params';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
@@ -22,6 +23,7 @@ const adminAuth = getAuth();
 
 // Define secrets
 const stripeSecretKey = defineSecret('STRIPE_SECRET_KEY');
+const stripeWebhookSecret = defineSecret('STRIPE_WEBHOOK_SECRET');
 
 // Lazy Stripe initialization
 let stripeInstance: Stripe | null = null;
@@ -41,7 +43,7 @@ let vertexAIInstance: VertexAI | null = null;
 function getVertexAI(): VertexAI {
   if (!vertexAIInstance) {
     vertexAIInstance = new VertexAI({
-      project: process.env.GCLOUD_PROJECT || 'mapika-96394',
+      project: process.env.GCLOUD_PROJECT || 'mapika-487214',
       location: 'asia-northeast1',
     });
   }
@@ -182,6 +184,144 @@ export const createStripeAccountLink = onCall(
     } catch (error) {
       console.error('[createStripeAccountLink] Error:', error);
       throw new HttpsError('internal', 'Failed to create account link');
+    }
+  }
+);
+
+// ============================================
+// Host Stripe Customer Functions (決済用)
+// ============================================
+
+/**
+ * ホスト用のStripe Customerを作成
+ * ホストがクルーへの支払いを行うために必要
+ */
+export const createHostStripeCustomer = onCall(
+  { region: 'asia-northeast1', secrets: [stripeSecretKey] },
+  async (request: CallableRequest<{ email: string; name?: string }>) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'User must be authenticated');
+    }
+
+    const userId = request.auth.uid;
+    const { email, name } = request.data;
+
+    try {
+      // 既存のCustomerがあるか確認
+      const userDoc = await db.collection('users').doc(userId).get();
+      const userData = userDoc.data();
+
+      if (userData?.stripeCustomerId) {
+        console.log(`[createHostStripeCustomer] Customer already exists for user ${userId}`);
+        return { customerId: userData.stripeCustomerId };
+      }
+
+      // 新規Customer作成
+      const customer = await getStripe().customers.create({
+        email: email,
+        name: name || '',
+        metadata: {
+          userId: userId,
+          platform: 'mapika',
+          role: 'host',
+        },
+      });
+
+      // FirestoreにCustomer IDを保存
+      await db.collection('users').doc(userId).update({
+        stripeCustomerId: customer.id,
+        updatedAt: Timestamp.now(),
+      });
+
+      console.log(`[createHostStripeCustomer] Created customer ${customer.id} for user ${userId}`);
+      return { customerId: customer.id };
+    } catch (error) {
+      console.error('[createHostStripeCustomer] Error:', error);
+      throw new HttpsError('internal', 'Failed to create Stripe customer');
+    }
+  }
+);
+
+/**
+ * ホスト用のSetupIntentを作成
+ * カード情報を保存するために使用
+ */
+export const createHostSetupIntent = onCall(
+  { region: 'asia-northeast1', secrets: [stripeSecretKey] },
+  async (request: CallableRequest<Record<string, never>>) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'User must be authenticated');
+    }
+
+    const userId = request.auth.uid;
+
+    try {
+      const userDoc = await db.collection('users').doc(userId).get();
+      const userData = userDoc.data();
+
+      if (!userData?.stripeCustomerId) {
+        throw new HttpsError('failed-precondition', 'Host must have a Stripe customer account');
+      }
+
+      const setupIntent = await getStripe().setupIntents.create({
+        customer: userData.stripeCustomerId,
+        payment_method_types: ['card'],
+        metadata: {
+          userId: userId,
+          platform: 'mapika',
+        },
+      });
+
+      console.log(`[createHostSetupIntent] Created setup intent for user ${userId}`);
+      return { clientSecret: setupIntent.client_secret };
+    } catch (error) {
+      console.error('[createHostSetupIntent] Error:', error);
+      if (error instanceof HttpsError) throw error;
+      throw new HttpsError('internal', 'Failed to create setup intent');
+    }
+  }
+);
+
+/**
+ * ホストのStripe設定状態を確認
+ */
+export const checkHostStripeStatus = onCall(
+  { region: 'asia-northeast1', secrets: [stripeSecretKey] },
+  async (request: CallableRequest<Record<string, never>>) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'User must be authenticated');
+    }
+
+    const userId = request.auth.uid;
+
+    try {
+      const userDoc = await db.collection('users').doc(userId).get();
+      const userData = userDoc.data();
+
+      if (!userData?.stripeCustomerId) {
+        return {
+          hasCustomer: false,
+          hasPaymentMethod: false,
+          customerId: null
+        };
+      }
+
+      // 支払い方法があるかチェック
+      const paymentMethods = await getStripe().paymentMethods.list({
+        customer: userData.stripeCustomerId,
+        type: 'card',
+        limit: 1,
+      });
+
+      return {
+        hasCustomer: true,
+        hasPaymentMethod: paymentMethods.data.length > 0,
+        customerId: userData.stripeCustomerId,
+        paymentMethodId: paymentMethods.data[0]?.id || null,
+      };
+    } catch (error) {
+      console.error('[checkHostStripeStatus] Error:', error);
+      throw new HttpsError('internal', 'Failed to check Stripe status');
     }
   }
 );
@@ -335,6 +475,558 @@ export const cancelPayment = onCall(
 );
 
 // ============================================
+// Referral Credit System (紹介クレジット)
+// ============================================
+
+// 定数
+const REFERRER_BONUS = 5000;  // 紹介者ボーナス（円）
+const REFERRED_BONUS = 1000;  // 被紹介者ボーナス（円）
+const CREDIT_USAGE_LIMIT_PERCENT = 0.1; // 仕事価格の10%まで使用可能
+
+/**
+ * 紹介コードを使って登録（新規ユーザーがサインアップ時に呼び出し）
+ */
+export const registerWithReferralCode = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{ referralCode: string }>) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'User must be authenticated');
+    }
+
+    const userId = request.auth.uid;
+    const { referralCode } = request.data;
+
+    if (!referralCode || referralCode.length < 6) {
+      throw new HttpsError('invalid-argument', 'Invalid referral code');
+    }
+
+    try {
+      // 自分自身のコードでないか確認
+      const selfCode = userId.slice(0, 8).toUpperCase();
+      if (referralCode.toUpperCase() === selfCode) {
+        throw new HttpsError('invalid-argument', 'Cannot use your own referral code');
+      }
+
+      // 紹介コードからユーザーを検索
+      const usersSnapshot = await db.collection('users').get();
+      let referrerId: string | null = null;
+
+      for (const userDoc of usersSnapshot.docs) {
+        const userIdPrefix = userDoc.id.slice(0, 8).toUpperCase();
+        if (userIdPrefix === referralCode.toUpperCase()) {
+          referrerId = userDoc.id;
+          break;
+        }
+      }
+
+      if (!referrerId) {
+        throw new HttpsError('not-found', 'Referral code not found');
+      }
+
+      // 紹介者の検証（Stripeアカウント本人確認済み必須）
+      const referrerDoc = await db.collection('users').doc(referrerId).get();
+      const referrerData = referrerDoc.data();
+      if (!referrerData?.stripeAccountId) {
+        throw new HttpsError('failed-precondition', 'Referrer account is not fully verified');
+      }
+
+      // 紹介者のStripeアカウントが本人確認済みか確認
+      try {
+        const referrerStripeAccount = await getStripe().accounts.retrieve(referrerData.stripeAccountId);
+        if (!referrerStripeAccount.details_submitted || !referrerStripeAccount.payouts_enabled) {
+          throw new HttpsError('failed-precondition', 'Referrer Stripe account is not fully verified');
+        }
+      } catch (e) {
+        if (e instanceof HttpsError) throw e;
+        throw new HttpsError('failed-precondition', 'Failed to verify referrer account');
+      }
+
+      // 既に紹介済みでないか確認
+      const userDoc = await db.collection('users').doc(userId).get();
+      const userData = userDoc.data();
+      if (userData?.referral?.referredBy) {
+        throw new HttpsError('already-exists', 'Already registered with a referral code');
+      }
+
+      const now = Timestamp.now();
+
+      // 新規ユーザーの紹介情報を設定
+      await db.collection('users').doc(userId).update({
+        'referral.referralCode': selfCode,
+        'referral.referredBy': referrerId,
+        'referral.referredByCode': referralCode.toUpperCase(),
+        'referral.referralBonusAwarded': false,
+        'referral.referredUsers': [],
+        'referral.totalReferralCreditsEarned': 0,
+        'creditBalance.amount': 0,
+        'creditBalance.lastUpdatedAt': now,
+        updatedAt: now,
+      });
+
+      // 紹介者の紹介リストに追加
+      await db.collection('users').doc(referrerId).update({
+        'referral.referredUsers': FieldValue.arrayUnion(userId),
+        updatedAt: now,
+      });
+
+      console.log(`[registerWithReferralCode] User ${userId} registered with referral code from ${referrerId}`);
+
+      return {
+        success: true,
+        referrerId: referrerId,
+        message: '紹介コードが適用されました。初回仕事完了時にボーナスが付与されます！',
+      };
+    } catch (error) {
+      console.error('[registerWithReferralCode] Error:', error);
+      if (error instanceof HttpsError) throw error;
+      throw new HttpsError('internal', 'Failed to register referral code');
+    }
+  }
+);
+
+/**
+ * 紹介ボーナス付与（初回仕事完了時に呼び出し）
+ * analyzeCleaningReport内で status='completed' になった時に呼ばれる
+ *
+ * ボーナス付与条件:
+ * 1. 紹介コードを使って登録済み
+ * 2. 初回仕事完了（referralBonusAwardedで一度のみ保証）
+ * 3. Stripeアカウント登録・本人確認済み（不正防止）
+ * 4. 同一Stripeアカウントの重複使用なし
+ */
+async function awardReferralBonusIfEligible(crewId: string, taskId: string): Promise<void> {
+  try {
+    const userDoc = await db.collection('users').doc(crewId).get();
+    const userData = userDoc.data();
+
+    // 紹介されていない、または既にボーナス付与済みの場合はスキップ
+    // referralBonusAwarded フラグで同一ユーザーへの二重付与を完全防止
+    if (!userData?.referral?.referredBy || userData.referral.referralBonusAwarded) {
+      return;
+    }
+
+    // 初回仕事完了か確認（jobs_completed が 1 になった直後）
+    if (userData.stats?.jobs_completed !== 1) {
+      return;
+    }
+
+    // 不正防止チェック: Stripeアカウントが必須（本人確認済み）
+    if (!userData.stripeAccountId) {
+      console.log(`[awardReferralBonus] Skipped: User ${crewId} has no Stripe account`);
+      return;
+    }
+
+    // Stripeアカウントの本人確認状態を確認
+    try {
+      const stripeAccount = await getStripe().accounts.retrieve(userData.stripeAccountId);
+
+      // 本人確認が完了していない場合はスキップ
+      if (!stripeAccount.details_submitted || !stripeAccount.payouts_enabled) {
+        console.log(`[awardReferralBonus] Skipped: User ${crewId} Stripe account not fully verified`);
+        return;
+      }
+
+      // Stripeアカウントの重複チェック（同一Stripeアカウントを複数ユーザーで共有防止）
+      const duplicateStripeCheck = await db.collection('users')
+        .where('stripeAccountId', '==', userData.stripeAccountId)
+        .get();
+
+      if (duplicateStripeCheck.size > 1) {
+        console.log(`[awardReferralBonus] Skipped: Duplicate Stripe account detected for ${crewId}`);
+        return;
+      }
+
+      // Stripeの本人確認情報を記録（監査用）
+      const verificationInfo = {
+        stripeAccountId: userData.stripeAccountId,
+        chargesEnabled: stripeAccount.charges_enabled,
+        payoutsEnabled: stripeAccount.payouts_enabled,
+        detailsSubmitted: stripeAccount.details_submitted,
+        verifiedAt: Timestamp.now(),
+      };
+
+      await db.collection('users').doc(crewId).update({
+        'referral.stripeVerification': verificationInfo,
+      });
+
+    } catch (stripeError) {
+      console.error(`[awardReferralBonus] Stripe verification failed for ${crewId}:`, stripeError);
+      return;
+    }
+
+    // 紹介者の検証
+    const referrerId = userData.referral.referredBy;
+    const referrerDoc = await db.collection('users').doc(referrerId).get();
+    const referrerData = referrerDoc.data();
+
+    // 紹介者もStripeアカウントが必須
+    if (!referrerData?.stripeAccountId) {
+      console.log(`[awardReferralBonus] Skipped: Referrer ${referrerId} has no Stripe account`);
+      return;
+    }
+
+    // 紹介者のStripeアカウントも本人確認済みか確認
+    try {
+      const referrerStripeAccount = await getStripe().accounts.retrieve(referrerData.stripeAccountId);
+      if (!referrerStripeAccount.details_submitted || !referrerStripeAccount.payouts_enabled) {
+        console.log(`[awardReferralBonus] Skipped: Referrer ${referrerId} Stripe account not fully verified`);
+        return;
+      }
+    } catch {
+      console.log(`[awardReferralBonus] Skipped: Failed to verify referrer ${referrerId} Stripe account`);
+      return;
+    }
+
+    const now = Timestamp.now();
+
+    // 被紹介者にボーナス付与
+    const newReferredBalance = (userData.creditBalance?.amount || 0) + REFERRED_BONUS;
+    await db.collection('users').doc(crewId).update({
+      'creditBalance.amount': newReferredBalance,
+      'creditBalance.lastUpdatedAt': now,
+      'referral.referralBonusAwarded': true,
+      updatedAt: now,
+    });
+
+    // 被紹介者のクレジット履歴
+    await db.collection('creditTransactions').add({
+      userId: crewId,
+      type: 'referred_bonus',
+      amount: REFERRED_BONUS,
+      balanceAfter: newReferredBalance,
+      description: '紹介登録ボーナス',
+      relatedTaskId: taskId,
+      relatedUserId: referrerId,
+      createdAt: now,
+    });
+
+    // 紹介者の現在の残高を取得（最新の値を使用）
+    const referrerDocLatest = await db.collection('users').doc(referrerId).get();
+    const referrerDataLatest = referrerDocLatest.data();
+    const newReferrerBalance = (referrerDataLatest?.creditBalance?.amount || 0) + REFERRER_BONUS;
+
+    // 紹介者にボーナス付与
+    await db.collection('users').doc(referrerId).update({
+      'creditBalance.amount': newReferrerBalance,
+      'creditBalance.lastUpdatedAt': now,
+      'referral.totalReferralCreditsEarned': FieldValue.increment(REFERRER_BONUS),
+      updatedAt: now,
+    });
+
+    // 紹介者のクレジット履歴
+    await db.collection('creditTransactions').add({
+      userId: referrerId,
+      type: 'referral_bonus',
+      amount: REFERRER_BONUS,
+      balanceAfter: newReferrerBalance,
+      description: `紹介ボーナス（${userData.profile?.displayName || 'ユーザー'}さんの初回仕事完了）`,
+      relatedTaskId: taskId,
+      relatedUserId: crewId,
+      createdAt: now,
+    });
+
+    // 通知（被紹介者）
+    await db.collection('notifications').add({
+      userId: crewId,
+      type: 'credit_earned',
+      title: '🎁 紹介ボーナス獲得！',
+      body: `初回仕事完了で¥${REFERRED_BONUS.toLocaleString()}のクレジットを獲得しました！`,
+      data: { amount: String(REFERRED_BONUS) },
+      read: false,
+      createdAt: now,
+    });
+
+    await sendPushNotification(crewId, {
+      title: '🎁 紹介ボーナス獲得！',
+      body: `¥${REFERRED_BONUS.toLocaleString()}のクレジットを獲得しました`,
+      data: { type: 'credit_earned', amount: String(REFERRED_BONUS) },
+    });
+
+    // 通知（紹介者）
+    await db.collection('notifications').add({
+      userId: referrerId,
+      type: 'credit_earned',
+      title: '🎉 紹介ボーナス獲得！',
+      body: `あなたが紹介した${userData.profile?.displayName || 'ユーザー'}さんが初仕事を完了！¥${REFERRER_BONUS.toLocaleString()}のクレジットを獲得しました！`,
+      data: { amount: String(REFERRER_BONUS), referredUserId: crewId },
+      read: false,
+      createdAt: now,
+    });
+
+    await sendPushNotification(referrerId, {
+      title: '🎉 紹介ボーナス獲得！',
+      body: `紹介した方が初仕事完了！¥${REFERRER_BONUS.toLocaleString()}獲得`,
+      data: { type: 'credit_earned', amount: String(REFERRER_BONUS) },
+    });
+
+    console.log(`[awardReferralBonus] Awarded bonuses: ${crewId} +${REFERRED_BONUS}, ${referrerId} +${REFERRER_BONUS}`);
+  } catch (error) {
+    console.error('[awardReferralBonus] Error:', error);
+    // ボーナス付与失敗してもメイン処理は続行
+  }
+}
+
+/**
+ * クレジット使用可能額を計算
+ */
+export const calculateCreditUsage = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{ taskId: string }>) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'User must be authenticated');
+    }
+
+    const userId = request.auth.uid;
+    const { taskId } = request.data;
+
+    try {
+      // ユーザーのクレジット残高を取得
+      const userDoc = await db.collection('users').doc(userId).get();
+      const userData = userDoc.data();
+      const creditBalance = userData?.creditBalance?.amount || 0;
+
+      // タスク情報を取得
+      const taskDoc = await db.collection('tasks').doc(taskId).get();
+      if (!taskDoc.exists) {
+        throw new HttpsError('not-found', 'Task not found');
+      }
+      const task = taskDoc.data()!;
+
+      // 使用可能額を計算（仕事価格の10%まで）
+      const maxUsable = Math.floor(task.pricing.amount * CREDIT_USAGE_LIMIT_PERCENT);
+      const usableAmount = Math.min(creditBalance, maxUsable);
+
+      return {
+        creditBalance,
+        maxUsable,
+        usableAmount,
+        taskAmount: task.pricing.amount,
+      };
+    } catch (error) {
+      console.error('[calculateCreditUsage] Error:', error);
+      if (error instanceof HttpsError) throw error;
+      throw new HttpsError('internal', 'Failed to calculate credit usage');
+    }
+  }
+);
+
+/**
+ * クレジットを使用して仕事を開始（startCleaningの拡張版）
+ * クレジット使用時の報酬計算:
+ * - 通常: 仕事額 - 20%手数料 = クルー受取
+ * - クレジット使用: 仕事額 - 20%手数料 + クレジット = クルー受取
+ */
+export const startCleaningWithCredit = onCall(
+  { region: 'asia-northeast1', secrets: [stripeSecretKey] },
+  async (request: CallableRequest<{
+    taskId: string;
+    crewId: string;
+    creditToUse: number;
+    location?: { lat: number; lng: number };
+    entrancePhotoUrl?: string;
+  }>) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'User must be authenticated');
+    }
+
+    const { taskId, crewId, creditToUse, location, entrancePhotoUrl } = request.data;
+
+    try {
+      // クレジット使用額の検証
+      if (creditToUse > 0) {
+        const userDoc = await db.collection('users').doc(crewId).get();
+        const userData = userDoc.data();
+        const creditBalance = userData?.creditBalance?.amount || 0;
+
+        const taskDoc = await db.collection('tasks').doc(taskId).get();
+        const task = taskDoc.data()!;
+        const maxUsable = Math.floor(task.pricing.amount * CREDIT_USAGE_LIMIT_PERCENT);
+
+        if (creditToUse > creditBalance) {
+          throw new HttpsError('failed-precondition', 'Insufficient credit balance');
+        }
+        if (creditToUse > maxUsable) {
+          throw new HttpsError('failed-precondition', `Credit usage limited to ¥${maxUsable}`);
+        }
+
+        // クレジット残高を減らす
+        const newBalance = creditBalance - creditToUse;
+        const now = Timestamp.now();
+
+        await db.collection('users').doc(crewId).update({
+          'creditBalance.amount': newBalance,
+          'creditBalance.lastUpdatedAt': now,
+          updatedAt: now,
+        });
+
+        // クレジット使用履歴
+        await db.collection('creditTransactions').add({
+          userId: crewId,
+          type: 'credit_used',
+          amount: -creditToUse,
+          balanceAfter: newBalance,
+          description: `クレジット使用（タスク: ${task.propertyName}）`,
+          relatedTaskId: taskId,
+          createdAt: now,
+        });
+
+        // タスクにクレジット使用情報を保存
+        await db.collection('tasks').doc(taskId).update({
+          'payment.creditUsed': creditToUse,
+          updatedAt: now,
+        });
+
+        console.log(`[startCleaningWithCredit] User ${crewId} used ¥${creditToUse} credit for task ${taskId}`);
+      }
+
+      // 通常のstartCleaning処理を呼び出し（内部的に）
+      // ここでは簡略化のため、必要な処理を直接実行
+      const taskRef = db.collection('tasks').doc(taskId);
+      const taskDoc = await taskRef.get();
+
+      if (!taskDoc.exists) {
+        throw new HttpsError('not-found', 'Task not found');
+      }
+
+      const task = taskDoc.data()!;
+
+      if (task.assignedCrewId !== crewId) {
+        throw new HttpsError('permission-denied', 'Not assigned to this task');
+      }
+
+      if (task.status !== 'matched') {
+        throw new HttpsError('failed-precondition', 'Task must be in matched status to start');
+      }
+
+      // クルー情報を取得
+      const crewDoc = await db.collection('users').doc(crewId).get();
+      const crew = crewDoc.data();
+      if (!crew) {
+        throw new HttpsError('not-found', 'Crew not found');
+      }
+      const crewName = crew.profile?.displayName || '清掃員';
+
+      // ホストの情報を取得
+      const hostDoc = await db.collection('users').doc(task.hostId).get();
+      if (!hostDoc.exists) {
+        throw new HttpsError('not-found', 'Host not found');
+      }
+      const host = hostDoc.data()!;
+
+      if (!host.stripeCustomerId) {
+        throw new HttpsError('failed-precondition', 'Host must complete Stripe payment setup');
+      }
+
+      const paymentMethods = await getStripe().paymentMethods.list({
+        customer: host.stripeCustomerId,
+        type: 'card',
+        limit: 1,
+      });
+
+      if (paymentMethods.data.length === 0) {
+        throw new HttpsError('failed-precondition', 'Host must add a payment method');
+      }
+
+      if (!crew.stripeAccountId) {
+        throw new HttpsError('failed-precondition', 'Crew must complete Stripe onboarding');
+      }
+
+      const amount = task.pricing.amount;
+      // プラットフォーム手数料 = 20% - クレジット使用分
+      // クレジット使用分はプラットフォームが負担
+      const basePlatformFee = Math.round(amount * 0.20);
+      const platformFee = Math.max(0, basePlatformFee - creditToUse);
+
+      const paymentIntent = await getStripe().paymentIntents.create({
+        amount: amount,
+        currency: 'jpy',
+        customer: host.stripeCustomerId,
+        payment_method: paymentMethods.data[0].id,
+        capture_method: 'manual',
+        confirm: true,
+        off_session: true,
+        transfer_data: {
+          destination: crew.stripeAccountId,
+        },
+        application_fee_amount: platformFee,
+        metadata: {
+          taskId: taskId,
+          hostId: task.hostId,
+          crewId: crewId,
+          creditUsed: String(creditToUse),
+          platform: 'mapika',
+        },
+      });
+
+      console.log(`[startCleaningWithCredit] PaymentIntent ${paymentIntent.id} created, platformFee: ${platformFee}, creditUsed: ${creditToUse}`);
+
+      const now = Timestamp.now();
+
+      await taskRef.update({
+        status: 'in_progress',
+        startedAt: now,
+        startLocation: location ? { lat: location.lat, lng: location.lng } : null,
+        entrancePhotoUrl: entrancePhotoUrl || null,
+        updatedAt: now,
+        'payment.stripePaymentIntentId': paymentIntent.id,
+        'payment.platformFee': platformFee,
+        'payment.creditUsed': creditToUse,
+        'payment.crewPayout': amount - platformFee, // クルーの受取額（クレジット分含む）
+        'payment.authorizedAt': now,
+      });
+
+      // 玄関写真をcleaningPhotosコレクションにも保存
+      if (entrancePhotoUrl) {
+        await db.collection('cleaningPhotos').add({
+          taskId: taskId,
+          propertyId: task.propertyId,
+          uploadedBy: crewId,
+          url: entrancePhotoUrl,
+          area: 'entrance',
+          photoType: 'arrival',
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      // 物件情報を取得
+      const propertyDoc = await db.collection('properties').doc(task.propertyId).get();
+      const propertyName = propertyDoc.data()?.name || '物件';
+
+      // オーナーに通知
+      await db.collection('notifications').add({
+        userId: task.hostId,
+        type: 'cleaning_started',
+        title: '🧹 清掃が開始されました',
+        body: `${crewName}さんが${propertyName}の清掃を開始しました`,
+        data: { taskId, crewId, entrancePhotoUrl },
+        read: false,
+        createdAt: now,
+      });
+
+      await sendPushNotification(task.hostId, {
+        title: '🧹 清掃開始',
+        body: `${crewName}さんが到着し、清掃を開始しました`,
+        data: { taskId, crewId, type: 'cleaning_started' },
+      });
+
+      return {
+        success: true,
+        startedAt: now.toDate().toISOString(),
+        paymentIntentId: paymentIntent.id,
+        paymentStatus: paymentIntent.status,
+        creditUsed: creditToUse,
+        crewPayout: amount - platformFee,
+      };
+    } catch (error) {
+      console.error('[startCleaningWithCredit] Error:', error);
+      if (error instanceof HttpsError) throw error;
+      throw new HttpsError('internal', 'Failed to start cleaning');
+    }
+  }
+);
+
+// ============================================
 // Task Cancel & Auto-Repost Logic
 // ============================================
 
@@ -456,7 +1148,83 @@ export const cancelTask = onCall(
 );
 
 // ============================================
-// Task Matching
+// Task Publishing
+// ============================================
+
+export const publishTask = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{
+    propertyId: string;
+    propertyName: string;
+    address: string;
+    geo: { lat: number; lng: number };
+    scheduledDate: string;
+    checkoutTime: string;
+    cleaningStartTime?: string;
+    pricing: { model: string; amount: number; currency: string; estimated_hours?: number };
+    marketAverage?: number;
+    isEmergency: boolean;
+    requiresPhotoReport?: boolean;
+    notes?: string;
+  }>) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'User must be authenticated');
+    }
+
+    const { propertyId, propertyName, address, geo, scheduledDate, checkoutTime, cleaningStartTime, pricing, marketAverage, isEmergency, requiresPhotoReport, notes } = request.data;
+
+    try {
+      const now = Timestamp.now();
+
+      // 相場に対する評価を計算 (1-5)
+      let priceRating = 3; // デフォルトは適正価格
+      if (marketAverage && marketAverage > 0) {
+        const ratio = pricing.amount / marketAverage;
+        if (ratio >= 1.3) priceRating = 5;      // 30%以上高い
+        else if (ratio >= 1.1) priceRating = 4; // 10-30%高い
+        else if (ratio >= 0.9) priceRating = 3; // ±10%（相場通り）
+        else if (ratio >= 0.7) priceRating = 2; // 10-30%低い
+        else priceRating = 1;                    // 30%以上低い
+      }
+
+      // タスクをFirestoreに保存
+      const taskRef = await db.collection('tasks').add({
+        propertyId,
+        hostId: request.auth.uid,
+        propertyName,
+        address,
+        geo,
+        scheduledDate,
+        checkoutTime,
+        cleaningStartTime: cleaningStartTime || checkoutTime,
+        pricing,
+        marketAverage: marketAverage || null,
+        priceRating,
+        is_emergency: isEmergency,
+        requires_photo_report: requiresPhotoReport || false,
+        notes: notes || '',
+        status: 'open',
+        assignedCrewId: null,
+        matchedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      console.log(`[publishTask] Task ${taskRef.id} published for property ${propertyId}`);
+
+      return {
+        success: true,
+        taskId: taskRef.id,
+      };
+    } catch (error) {
+      console.error('[publishTask] Error:', error);
+      throw new HttpsError('internal', 'Failed to publish task');
+    }
+  }
+);
+
+// ============================================
+// Task Matching (ステータス変更のみ、決済は清掃開始時)
 // ============================================
 
 export const matchTask = onCall(
@@ -491,12 +1259,14 @@ export const matchTask = onCall(
         throw new HttpsError('failed-precondition', 'Task is not available');
       }
 
+      // クルーのStripeアカウント確認（報酬受取用）
       if (!crew.stripeAccountId) {
         throw new HttpsError('failed-precondition', 'Crew must complete Stripe onboarding');
       }
 
       const now = Timestamp.now();
 
+      // タスク更新（マッチングのみ、決済は清掃開始時）
       await taskRef.update({
         status: 'matched',
         assignedCrewId: crewId,
@@ -509,7 +1279,7 @@ export const matchTask = onCall(
         userId: task.hostId,
         type: 'task_matched',
         title: '清掃員がマッチングしました',
-        body: `${crew.profile.displayName}さんが案件を受諾しました`,
+        body: `${crew.profile?.displayName || 'クルー'}さんが案件を受諾しました`,
         data: { taskId: taskId, crewId: crewId },
         read: false,
         createdAt: now,
@@ -518,10 +1288,35 @@ export const matchTask = onCall(
       // Push通知
       await sendPushNotification(task.hostId, {
         title: '🎉 マッチングしました！',
-        body: `${crew.profile.displayName}さんが清掃を担当します`,
+        body: `${crew.profile?.displayName || 'クルー'}さんが清掃を担当します`,
         data: { taskId, crewId, type: 'task_matched' },
       });
 
+      // チャットスレッド作成
+      const propertyDoc = await db.collection('properties').doc(task.propertyId).get();
+      const property = propertyDoc.data();
+
+      await db.collection('chatThreads').doc(taskId).set({
+        id: taskId,
+        taskId: taskId,
+        propertyId: task.propertyId,
+        propertyName: property?.name || '物件名不明',
+        hostId: task.hostId,
+        crewId: crewId,
+        crewName: crew.profile?.displayName || 'クルー',
+        crewAvatar: crew.profile?.avatarUrl || null,
+        taskDate: task.scheduledDate,
+        taskStatus: 'matched',
+        lastMessage: null,
+        lastMessageAt: null,
+        lastMessageSenderId: null,
+        unreadCountHost: 0,
+        unreadCountCrew: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      console.log(`[matchTask] Chat thread created for task ${taskId}`);
       console.log(`[matchTask] Task ${taskId} matched with crew ${crewId}`);
 
       return {
@@ -532,6 +1327,38 @@ export const matchTask = onCall(
       console.error('[matchTask] Error:', error);
       if (error instanceof HttpsError) throw error;
       throw new HttpsError('internal', 'Failed to match task');
+    }
+  }
+);
+
+// ============================================
+// Chat Thread Status Sync (タスクステータス変更時にチャットスレッドも更新)
+// ============================================
+
+export const onTaskStatusChanged = onDocumentUpdated(
+  { document: 'tasks/{taskId}', region: 'asia-northeast1' },
+  async (event) => {
+    const beforeData = event.data?.before.data();
+    const afterData = event.data?.after.data();
+
+    if (!beforeData || !afterData) return;
+
+    // ステータスが変更された場合のみ処理
+    if (beforeData.status === afterData.status) return;
+
+    const taskId = event.params.taskId;
+    const newStatus = afterData.status;
+
+    // チャットスレッドのステータスを更新
+    const chatThreadRef = db.collection('chatThreads').doc(taskId);
+    const chatThreadDoc = await chatThreadRef.get();
+
+    if (chatThreadDoc.exists) {
+      await chatThreadRef.update({
+        taskStatus: newStatus,
+        updatedAt: Timestamp.now(),
+      });
+      console.log(`[onTaskStatusChanged] Chat thread ${taskId} status updated to ${newStatus}`);
     }
   }
 );
@@ -583,9 +1410,43 @@ export const analyzeCleaningReport = onCall(
     console.log(`[analyzeCleaningReport] Analyzing task: ${taskId} with ${imageUrls.length} images`);
 
     try {
+      // タスク情報を取得
+      const taskRef = db.collection('tasks').doc(taskId);
+      const taskDoc = await taskRef.get();
+
+      if (!taskDoc.exists) {
+        throw new HttpsError('not-found', 'Task not found');
+      }
+
+      const task = taskDoc.data()!;
+
+      // ステータスを 'reviewing' に更新し、ホストに通知
+      await taskRef.update({
+        status: 'reviewing',
+        reviewStartedAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
+
+      // ホストに写真提出の通知
+      await db.collection('notifications').add({
+        userId: task.hostId,
+        type: 'photos_submitted',
+        title: '📸 清掃写真が提出されました',
+        body: 'クルーが清掃完了写真を提出しました。AI品質チェック中...',
+        data: { taskId, photoCount: String(imageUrls.length) },
+        read: false,
+        createdAt: Timestamp.now(),
+      });
+
+      await sendPushNotification(task.hostId, {
+        title: '📸 清掃写真提出',
+        body: `${imageUrls.length}枚の写真が提出されました。品質チェック中...`,
+        data: { taskId, type: 'photos_submitted' },
+      });
+
       // Vertex AI Gemini モデル
       const model = getVertexAI().getGenerativeModel({
-        model: 'gemini-2.0-flash-lite',
+        model: 'gemini-2.5-flash-lite',
       });
 
       // 画像をパーツに変換
@@ -673,11 +1534,7 @@ export const analyzeCleaningReport = onCall(
         analyzedAt: Timestamp.now(),
       };
 
-      // タスク更新
-      const taskRef = db.collection('tasks').doc(taskId);
-      const taskDoc = await taskRef.get();
-      const task = taskDoc.data()!;
-
+      // タスク更新 (taskRef と task は既に取得済み)
       if (analysisResult.status === 'approved') {
         // Payment Capture
         if (task.payment?.stripePaymentIntentId) {
@@ -701,6 +1558,9 @@ export const analyzeCleaningReport = onCall(
             'stats.jobs_completed': FieldValue.increment(1),
             updatedAt: Timestamp.now(),
           });
+
+          // 紹介ボーナス付与（初回仕事完了時）
+          await awardReferralBonusIfEligible(task.assignedCrewId, taskId);
         }
 
         // 通知 (Host)
@@ -834,139 +1694,6 @@ export const notifyNearbyCrews = onCall(
     }
   }
 );
-
-// ============================================
-// iCal Sync (Airbnb連携)
-// ============================================
-
-export const syncAirbnbCalendar = onSchedule(
-  {
-    schedule: '0 6 * * *',
-    timeZone: 'Asia/Tokyo',
-    region: 'asia-northeast1',
-  },
-  async () => {
-    console.log('[syncAirbnbCalendar] Starting calendar sync...');
-
-    try {
-      const propertiesSnapshot = await db.collection('properties').get();
-
-      if (propertiesSnapshot.empty) {
-        console.log('[syncAirbnbCalendar] No properties found');
-        return;
-      }
-
-      let syncedCount = 0;
-
-      for (const propDoc of propertiesSnapshot.docs) {
-        const property = propDoc.data();
-        const propertyId = propDoc.id;
-
-        if (!property.icalUrl) continue;
-
-        try {
-          const response = await fetch(property.icalUrl);
-          if (!response.ok) {
-            console.warn(`[syncAirbnbCalendar] Failed to fetch iCal for ${propertyId}`);
-            continue;
-          }
-
-          const icalData = await response.text();
-
-          // iCalパース（簡易版）
-          const checkoutDates = parseICalCheckouts(icalData);
-
-          for (const checkoutDate of checkoutDates) {
-            // 既存タスクがないか確認
-            const existingTask = await db
-              .collection('tasks')
-              .where('propertyId', '==', propertyId)
-              .where('scheduledDate', '==', Timestamp.fromDate(checkoutDate))
-              .get();
-
-            if (!existingTask.empty) continue;
-
-            // タスク自動作成
-            await db.collection('tasks').add({
-              propertyId,
-              hostId: property.hostId,
-              status: 'open',
-              pricing: {
-                model: 'fixed',
-                amount: 5000, // デフォルト金額
-                currency: 'jpy',
-              },
-              is_emergency: false,
-              geo: property.location,
-              assignedCrewId: null,
-              matchedAt: null,
-              scheduledDate: Timestamp.fromDate(checkoutDate),
-              checkoutTime: property.settings?.defaultCheckoutTime || '10:00',
-              repostedCount: 0,
-              createdAt: Timestamp.now(),
-              updatedAt: Timestamp.now(),
-            });
-
-            syncedCount++;
-          }
-
-          console.log(`[syncAirbnbCalendar] Synced property: ${propertyId}`);
-        } catch (error) {
-          console.error(`[syncAirbnbCalendar] Error syncing property ${propertyId}:`, error);
-        }
-      }
-
-      console.log(`[syncAirbnbCalendar] Calendar sync completed. Created ${syncedCount} tasks`);
-    } catch (error) {
-      console.error('[syncAirbnbCalendar] Fatal error:', error);
-      throw error;
-    }
-  }
-);
-
-/**
- * iCalデータからチェックアウト日を抽出（簡易版）
- */
-function parseICalCheckouts(icalData: string): Date[] {
-  const checkouts: Date[] = [];
-  const lines = icalData.split('\n');
-
-  let inEvent = false;
-  let dtend: string | null = null;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-
-    if (trimmed === 'BEGIN:VEVENT') {
-      inEvent = true;
-      dtend = null;
-    } else if (trimmed === 'END:VEVENT') {
-      if (inEvent && dtend) {
-        const date = parseICalDate(dtend);
-        if (date && date > new Date()) {
-          checkouts.push(date);
-        }
-      }
-      inEvent = false;
-    } else if (inEvent && trimmed.startsWith('DTEND')) {
-      dtend = trimmed.split(':')[1];
-    }
-  }
-
-  return checkouts;
-}
-
-function parseICalDate(dateStr: string): Date | null {
-  try {
-    // YYYYMMDD or YYYYMMDDTHHmmssZ
-    const year = parseInt(dateStr.substring(0, 4));
-    const month = parseInt(dateStr.substring(4, 6)) - 1;
-    const day = parseInt(dateStr.substring(6, 8));
-    return new Date(year, month, day);
-  } catch {
-    return null;
-  }
-}
 
 // ============================================
 // Photo Cleanup (次の予約開始後に削除)
@@ -1304,7 +2031,7 @@ export const analyzeAirbnbProperty = onCall(
 
       // 2. Vertex AIで分析
       const model = getVertexAI().getGenerativeModel({
-        model: 'gemini-2.0-flash-lite',
+        model: 'gemini-2.5-flash-lite',
       });
 
       // 物件情報をテキスト化
@@ -1550,15 +2277,16 @@ export const getAnalyzedProperties = onCall(
 
 /**
  * 清掃開始（クルーが到着して作業開始）
+ * ここでStripe PaymentIntentを作成し、決済を一時保留（オーソリゼーション）する
  */
 export const startCleaning = onCall(
-  { region: 'asia-northeast1' },
-  async (request: CallableRequest<{ taskId: string; crewId: string; location?: { lat: number; lng: number } }>) => {
+  { region: 'asia-northeast1', secrets: [stripeSecretKey] },
+  async (request: CallableRequest<{ taskId: string; crewId: string; location?: { lat: number; lng: number }; entrancePhotoUrl?: string }>) => {
     if (!request.auth) {
       throw new HttpsError('unauthenticated', 'User must be authenticated');
     }
 
-    const { taskId, crewId, location } = request.data;
+    const { taskId, crewId, location, entrancePhotoUrl } = request.data;
 
     try {
       const taskRef = db.collection('tasks').doc(taskId);
@@ -1575,32 +2303,116 @@ export const startCleaning = onCall(
         throw new HttpsError('permission-denied', 'Not assigned to this task');
       }
 
+      // ステータスチェック（matched状態でのみ開始可能）
+      if (task.status !== 'matched') {
+        throw new HttpsError('failed-precondition', 'Task must be in matched status to start');
+      }
+
       // クルー情報を取得
       const crewDoc = await db.collection('users').doc(crewId).get();
       const crew = crewDoc.data();
-      const crewName = crew?.profile?.displayName || '清掃員';
+      if (!crew) {
+        throw new HttpsError('not-found', 'Crew not found');
+      }
+      const crewName = crew.profile?.displayName || '清掃員';
+
+      // ホストの情報を取得
+      const hostDoc = await db.collection('users').doc(task.hostId).get();
+      if (!hostDoc.exists) {
+        throw new HttpsError('not-found', 'Host not found');
+      }
+      const host = hostDoc.data()!;
+
+      // ホストのStripe Customer確認
+      if (!host.stripeCustomerId) {
+        throw new HttpsError('failed-precondition', 'Host must complete Stripe payment setup');
+      }
+
+      // ホストの保存済み支払い方法を取得
+      const paymentMethods = await getStripe().paymentMethods.list({
+        customer: host.stripeCustomerId,
+        type: 'card',
+        limit: 1,
+      });
+
+      if (paymentMethods.data.length === 0) {
+        throw new HttpsError('failed-precondition', 'Host must add a payment method');
+      }
+
+      // クルーのStripeアカウント確認
+      if (!crew.stripeAccountId) {
+        throw new HttpsError('failed-precondition', 'Crew must complete Stripe onboarding');
+      }
+
+      const paymentMethodId = paymentMethods.data[0].id;
+      const amount = task.pricing?.amount || 5000;
+      const platformFee = Math.round(amount * PLATFORM_FEE_RATE);
+
+      // PaymentIntent作成（オーソリゼーション - 一時保留）
+      // クルーが清掃を開始したタイミングで決済を保留
+      const paymentIntent = await getStripe().paymentIntents.create({
+        amount: amount,
+        currency: 'jpy',
+        customer: host.stripeCustomerId,
+        payment_method: paymentMethodId,
+        capture_method: 'manual', // 手動キャプチャ = 一時保留
+        confirm: true, // 即座にオーソリ実行
+        off_session: true, // ホストが直接操作せずに課金
+        transfer_data: {
+          destination: crew.stripeAccountId,
+        },
+        application_fee_amount: platformFee,
+        metadata: {
+          taskId: taskId,
+          hostId: task.hostId,
+          crewId: crewId,
+          platform: 'mapika',
+        },
+      });
+
+      console.log(`[startCleaning] PaymentIntent ${paymentIntent.id} created with status ${paymentIntent.status}`);
 
       const now = Timestamp.now();
 
-      // タスク状態を更新
+      // タスク状態を更新（決済情報を含む）
       await taskRef.update({
         status: 'in_progress',
         startedAt: now,
         startLocation: location ? { lat: location.lat, lng: location.lng } : null,
+        entrancePhotoUrl: entrancePhotoUrl || null,
         updatedAt: now,
+        'payment.stripePaymentIntentId': paymentIntent.id,
+        'payment.platformFee': platformFee,
+        'payment.crewPayout': amount - platformFee,
+        'payment.authorizedAt': now,
       });
+
+      // 玄関写真をcleaningPhotosコレクションにも保存
+      if (entrancePhotoUrl) {
+        await db.collection('cleaningPhotos').add({
+          taskId: taskId,
+          propertyId: task.propertyId,
+          uploadedBy: crewId,
+          url: entrancePhotoUrl,
+          area: 'entrance',
+          photoType: 'arrival', // 到着時の写真
+          createdAt: now,
+          updatedAt: now,
+        });
+        console.log(`[startCleaning] Entrance photo saved for task ${taskId}`);
+      }
 
       // 物件情報を取得
       const propertyDoc = await db.collection('properties').doc(task.propertyId).get();
       const propertyName = propertyDoc.data()?.name || '物件';
 
-      // オーナーに通知
+      // オーナーに通知（写真URLも含める）
       await db.collection('notifications').add({
         userId: task.hostId,
         type: 'cleaning_started',
         title: '🧹 清掃が開始されました',
         body: `${crewName}さんが${propertyName}の清掃を開始しました`,
-        data: { taskId, crewId },
+        data: { taskId, crewId, entrancePhotoUrl },
         read: false,
         createdAt: now,
       });
@@ -1612,11 +2424,13 @@ export const startCleaning = onCall(
         data: { taskId, crewId, type: 'cleaning_started' },
       });
 
-      console.log(`[startCleaning] Task ${taskId} started by crew ${crewId}`);
+      console.log(`[startCleaning] Task ${taskId} started by crew ${crewId}, payment authorized`);
 
       return {
         success: true,
         startedAt: now.toDate().toISOString(),
+        paymentIntentId: paymentIntent.id,
+        paymentStatus: paymentIntent.status,
       };
     } catch (error) {
       console.error('[startCleaning] Error:', error);
@@ -1712,7 +2526,7 @@ export const reportIssue = onCall(
 
       // Vertex AIで分析
       const model = getVertexAI().getGenerativeModel({
-        model: 'gemini-2.0-flash-lite',
+        model: 'gemini-2.5-flash-lite',
       });
 
       const analysisResults = [];
@@ -1933,6 +2747,842 @@ export const acknowledgeIssueReport = onCall(
       console.error('[acknowledgeIssueReport] Error:', error);
       if (error instanceof HttpsError) throw error;
       throw new HttpsError('internal', 'Failed to acknowledge report');
+    }
+  }
+);
+
+// ============================================
+// 物件の時刻変更を既存タスクに反映
+// ============================================
+
+/**
+ * 物件のチェックアウト時刻・清掃開始時刻が変更されたら、
+ * その物件の未来のタスク（open または matched）を自動更新
+ */
+export const syncPropertyTimesToTasks = onDocumentUpdated(
+  {
+    document: 'registeredProperties/{propertyId}',
+    region: 'asia-northeast1',
+  },
+  async (event) => {
+    const beforeData = event.data?.before.data();
+    const afterData = event.data?.after.data();
+    const propertyId = event.params.propertyId;
+
+    if (!beforeData || !afterData) {
+      console.log('[syncPropertyTimesToTasks] No data available');
+      return;
+    }
+
+    // checkoutTime または cleaningStartTime が変更されたかチェック
+    const checkoutTimeChanged = beforeData.checkoutTime !== afterData.checkoutTime;
+    const cleaningStartTimeChanged = beforeData.cleaningStartTime !== afterData.cleaningStartTime;
+
+    if (!checkoutTimeChanged && !cleaningStartTimeChanged) {
+      console.log('[syncPropertyTimesToTasks] No time changes detected');
+      return;
+    }
+
+    console.log(`[syncPropertyTimesToTasks] Property ${propertyId} times changed:`, {
+      checkoutTime: { before: beforeData.checkoutTime, after: afterData.checkoutTime },
+      cleaningStartTime: { before: beforeData.cleaningStartTime, after: afterData.cleaningStartTime },
+    });
+
+    try {
+      // この物件の未来のタスク（open または matched）を取得
+      const tasksSnapshot = await db
+        .collection('tasks')
+        .where('propertyId', '==', propertyId)
+        .where('status', 'in', ['open', 'matched'])
+        .get();
+
+      if (tasksSnapshot.empty) {
+        console.log('[syncPropertyTimesToTasks] No open/matched tasks found for this property');
+        return;
+      }
+
+      const now = Timestamp.now();
+      const updates: Record<string, unknown> = {
+        updatedAt: now,
+      };
+
+      if (checkoutTimeChanged && afterData.checkoutTime) {
+        updates.checkoutTime = afterData.checkoutTime;
+      }
+
+      if (cleaningStartTimeChanged && afterData.cleaningStartTime) {
+        updates.cleaningStartTime = afterData.cleaningStartTime;
+      }
+
+      // 各タスクを更新
+      const batch = db.batch();
+      let updatedCount = 0;
+
+      for (const taskDoc of tasksSnapshot.docs) {
+        batch.update(taskDoc.ref, updates);
+        updatedCount++;
+      }
+
+      await batch.commit();
+
+      console.log(`[syncPropertyTimesToTasks] Updated ${updatedCount} tasks for property ${propertyId}`);
+    } catch (error) {
+      console.error('[syncPropertyTimesToTasks] Error:', error);
+    }
+  }
+);
+
+// ============================================
+// iCal Integration
+// ============================================
+
+/**
+ * iCalフィードから予約を同期（6時間ごと自動実行）
+ */
+// iCalソースからプラットフォームを判定
+function detectIcalSource(url: string): 'airbnb' | 'booking' | 'vrbo' | 'other' {
+  const lowerUrl = url.toLowerCase();
+  if (lowerUrl.includes('airbnb')) return 'airbnb';
+  if (lowerUrl.includes('booking.com')) return 'booking';
+  if (lowerUrl.includes('vrbo') || lowerUrl.includes('homeaway')) return 'vrbo';
+  return 'other';
+}
+
+// 単一のiCalソースを同期するヘルパー関数
+async function syncSingleIcalSource(
+  propertyDoc: FirebaseFirestore.DocumentSnapshot,
+  icalUrl: string,
+  source: 'airbnb' | 'booking' | 'vrbo' | 'other',
+  property: any
+): Promise<{ success: boolean; syncedCount: number; error?: string }> {
+  try {
+    console.log(`[syncIcal] Syncing ${source} for property ${propertyDoc.id}`);
+
+    // iCalフィードを取得
+    const response = await fetch(icalUrl);
+    if (!response.ok) {
+      const errorMsg = `Failed to fetch iCal: ${response.status}`;
+      console.error(`[syncIcal] ${errorMsg}`);
+      return { success: false, syncedCount: 0, error: errorMsg };
+    }
+
+    const icalData = await response.text();
+
+    // iCalデータをパース
+    const ICAL = (await import('ical.js')).default;
+    const jcalData = ICAL.parse(icalData);
+    const comp = new ICAL.Component(jcalData);
+    const vevents = comp.getAllSubcomponents('vevent');
+
+    console.log(`[syncIcal] Found ${vevents.length} events from ${source}`);
+
+    let syncedCount = 0;
+
+    // 各イベントを処理
+    for (const vevent of vevents) {
+      const event = new ICAL.Event(vevent);
+
+      // イベントの詳細を取得
+      const summary = event.summary || 'Reserved';
+      const uid = event.uid;
+      const startDate = event.startDate.toJSDate();
+      const endDate = event.endDate.toJSDate();
+
+      // 予約をFirestoreに保存（ソース別にユニークIDを生成）
+      const reservationRef = db.collection('reservations').doc(`${propertyDoc.id}_${source}_${uid}`);
+      await reservationRef.set({
+        propertyId: propertyDoc.id,
+        guestName: summary !== 'Reserved' && summary !== 'Blocked' ? summary : undefined,
+        checkIn: Timestamp.fromDate(startDate),
+        checkOut: Timestamp.fromDate(endDate),
+        source: source,
+        icalEventId: uid,
+        updatedAt: Timestamp.now(),
+      }, { merge: true });
+
+      syncedCount++;
+
+      // チェックアウト日に清掃タスクを自動提案（設定がONの場合）
+      if (property.settings?.autoCreateTasks) {
+        await createDraftCleaningTask(propertyDoc.id, property, endDate);
+      }
+    }
+
+    return { success: true, syncedCount };
+  } catch (error: any) {
+    console.error(`[syncIcal] Error syncing ${source}:`, error);
+    return { success: false, syncedCount: 0, error: error.message };
+  }
+}
+
+export const syncAirbnbCalendar = onSchedule(
+  { schedule: 'every 6 hours', region: 'asia-northeast1' },
+  async () => {
+    console.log('[syncAirbnbCalendar] Starting sync...');
+
+    try {
+      // 全物件を取得（iCalURLまたはiCalSourcesがある物件）
+      const propertiesSnapshot = await db
+        .collection('registeredProperties')
+        .get();
+
+      // iCalが設定されている物件のみフィルタ
+      const propertiesWithIcal = propertiesSnapshot.docs.filter(doc => {
+        const data = doc.data();
+        return data.icalUrl || (data.icalSources && data.icalSources.length > 0);
+      });
+
+      console.log(`[syncAirbnbCalendar] Found ${propertiesWithIcal.length} properties with iCal URLs`);
+
+      for (const propertyDoc of propertiesWithIcal) {
+        const property = propertyDoc.data();
+        const icalSources: Array<{ url: string; source: string }> = [];
+
+        // 複数ソース対応: icalSourcesがあれば使用、なければicalUrlを使用
+        if (property.icalSources && property.icalSources.length > 0) {
+          for (const src of property.icalSources) {
+            if (src.url) {
+              icalSources.push({ url: src.url, source: src.source || detectIcalSource(src.url) });
+            }
+          }
+        } else if (property.icalUrl) {
+          // 後方互換性: 単一URLの場合
+          icalSources.push({ url: property.icalUrl, source: detectIcalSource(property.icalUrl) });
+        }
+
+        if (icalSources.length === 0) continue;
+
+        console.log(`[syncAirbnbCalendar] Syncing property ${propertyDoc.id}: ${property.name} (${icalSources.length} sources)`);
+
+        let totalSynced = 0;
+        const sourceResults: Array<{ source: string; synced: number; error?: string }> = [];
+
+        // 各iCalソースを同期
+        for (const icalSource of icalSources) {
+          const result = await syncSingleIcalSource(
+            propertyDoc,
+            icalSource.url,
+            icalSource.source as 'airbnb' | 'booking' | 'vrbo' | 'other',
+            property
+          );
+          totalSynced += result.syncedCount;
+          sourceResults.push({
+            source: icalSource.source,
+            synced: result.syncedCount,
+            error: result.error,
+          });
+        }
+
+        // 最終同期日時と結果を更新
+        await propertyDoc.ref.update({
+          icalLastSynced: Timestamp.now(),
+          icalSyncResults: sourceResults,
+        });
+
+        console.log(`[syncAirbnbCalendar] Successfully synced ${propertyDoc.id}: ${totalSynced} total reservations`);
+      }
+
+      console.log('[syncAirbnbCalendar] Sync completed');
+    } catch (error) {
+      console.error('[syncAirbnbCalendar] Error:', error);
+    }
+  }
+);
+
+/**
+ * 手動でiCalを同期（複数ソース対応）
+ */
+export const manualSyncIcal = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{ propertyId: string }>) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'User must be authenticated');
+    }
+
+    const { propertyId } = request.data;
+
+    try {
+      const propertyDoc = await db.collection('registeredProperties').doc(propertyId).get();
+
+      if (!propertyDoc.exists) {
+        throw new HttpsError('not-found', 'Property not found');
+      }
+
+      const property = propertyDoc.data()!;
+
+      // iCalソースを収集
+      const icalSources: Array<{ url: string; source: 'airbnb' | 'booking' | 'vrbo' | 'other' }> = [];
+
+      if (property.icalSources && property.icalSources.length > 0) {
+        for (const src of property.icalSources) {
+          if (src.url) {
+            icalSources.push({
+              url: src.url,
+              source: src.source || detectIcalSource(src.url),
+            });
+          }
+        }
+      } else if (property.icalUrl) {
+        // 後方互換性: 単一URLの場合
+        icalSources.push({
+          url: property.icalUrl,
+          source: detectIcalSource(property.icalUrl),
+        });
+      }
+
+      if (icalSources.length === 0) {
+        throw new HttpsError('failed-precondition', 'Property does not have any iCal URLs');
+      }
+
+      console.log(`[manualSyncIcal] Syncing property ${propertyId} (${icalSources.length} sources)`);
+
+      let totalSynced = 0;
+      const results: Array<{ source: string; synced: number; success: boolean; error?: string }> = [];
+
+      // 各ソースを同期
+      for (const icalSource of icalSources) {
+        const result = await syncSingleIcalSource(
+          propertyDoc,
+          icalSource.url,
+          icalSource.source,
+          property
+        );
+
+        totalSynced += result.syncedCount;
+        results.push({
+          source: icalSource.source,
+          synced: result.syncedCount,
+          success: result.success,
+          error: result.error,
+        });
+      }
+
+      // 最終同期日時と結果を更新
+      await propertyDoc.ref.update({
+        icalLastSynced: Timestamp.now(),
+        icalSyncResults: results,
+      });
+
+      console.log(`[manualSyncIcal] Synced ${totalSynced} reservations for ${propertyId}`);
+
+      return {
+        success: true,
+        syncedCount: totalSynced,
+        lastSynced: Timestamp.now().toDate().toISOString(),
+        results: results,
+      };
+    } catch (error: any) {
+      console.error('[manualSyncIcal] Error:', error);
+      throw new HttpsError('internal', error.message || 'Failed to sync iCal');
+    }
+  }
+);
+
+/**
+ * チェックアウト日に下書き清掃タスクを作成
+ */
+async function createDraftCleaningTask(
+  propertyId: string,
+  property: any,
+  checkoutDate: Date
+): Promise<void> {
+  // チェックアウト日に既にタスクがあるかチェック
+  const checkoutTimestamp = Timestamp.fromDate(checkoutDate);
+  const startOfDay = new Date(checkoutDate);
+  startOfDay.setHours(0, 0, 0, 0);
+  const endOfDay = new Date(checkoutDate);
+  endOfDay.setHours(23, 59, 59, 999);
+
+  const existingTasks = await db
+    .collection('tasks')
+    .where('propertyId', '==', propertyId)
+    .where('scheduledDate', '>=', Timestamp.fromDate(startOfDay))
+    .where('scheduledDate', '<=', Timestamp.fromDate(endOfDay))
+    .get();
+
+  if (!existingTasks.empty) {
+    console.log(`[createDraftCleaningTask] Task already exists for ${propertyId} on ${checkoutDate.toISOString()}`);
+    return;
+  }
+
+  // 下書きタスクを作成
+  const settings = property.settings || {};
+  const now = Timestamp.now();
+  const defaultFee = settings.defaultCleaningFee || property.cleaningFee || 5000;
+
+  // 清掃開始時間を計算
+  let cleaningStartTime: string;
+  const checkoutTime = settings.defaultCheckoutTime || '10:00';
+
+  if (settings.useOffsetForCleaningStart && settings.cleaningStartOffset) {
+    // オフセット方式: チェックアウトからX時間Y分後
+    const [checkoutH, checkoutM] = checkoutTime.split(':').map(Number);
+    const offsetHours = settings.cleaningStartOffset.hours || 0;
+    const offsetMinutes = settings.cleaningStartOffset.minutes || 0;
+    const totalMinutes = checkoutH * 60 + checkoutM + offsetHours * 60 + offsetMinutes;
+    const newH = Math.floor(totalMinutes / 60);
+    const newM = totalMinutes % 60;
+    cleaningStartTime = `${newH.toString().padStart(2, '0')}:${newM.toString().padStart(2, '0')}`;
+  } else if (settings.cleaningStartTime) {
+    // 固定時刻方式
+    cleaningStartTime = settings.cleaningStartTime;
+  } else {
+    // デフォルト: チェックアウトの1時間後
+    const checkoutHour = parseInt(checkoutTime.split(':')[0], 10);
+    cleaningStartTime = `${Math.min(checkoutHour + 1, 18).toString().padStart(2, '0')}:00`;
+  }
+
+  // 完全自動化モードかどうか
+  const isAutoPublish = settings.autoPublishTasks === true;
+  const taskStatus = isAutoPublish ? 'open' : 'draft';
+
+  await db.collection('tasks').add({
+    propertyId,
+    hostId: property.hostId,
+    propertyName: property.name,
+    address: property.address || '',
+    geo: property.location || { latitude: 0, longitude: 0 },
+    scheduledDate: checkoutTimestamp,
+    checkoutTime: checkoutTime,
+    cleaningStartTime: cleaningStartTime,
+    pricing: {
+      model: 'fixed',
+      amount: defaultFee,
+      currency: 'jpy',
+      estimated_hours: 2,
+    },
+    marketAverage: defaultFee ? Math.round(defaultFee * 0.85) : 4250,
+    priceRating: 3,
+    is_emergency: false,
+    requires_photo_report: settings.requires_photo_report || false,
+    notes: isAutoPublish ? '予約連動で自動作成・自動公開' : '予約連動で自動作成',
+    status: taskStatus,
+    autoGenerated: true,
+    autoPublished: isAutoPublish,
+    assignedCrewId: null,
+    matchedAt: null,
+    cleaningChecklist: settings.cleaningChecklist || null,  // 物件のチェックリストを継承
+    completedChecklistItems: [],  // 空の完了リストで初期化
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  console.log(`[createDraftCleaningTask] Created ${taskStatus} task for ${propertyId} on ${checkoutDate.toISOString()} (cleaningStart: ${cleaningStartTime})`);
+
+  // 完全自動化の場合、ホストに通知
+  if (isAutoPublish) {
+    await db.collection('notifications').add({
+      userId: property.hostId,
+      type: 'task_auto_published',
+      title: '🤖 清掃タスクが自動公開されました',
+      body: `${property.name}の清掃タスク（${checkoutDate.toLocaleDateString('ja-JP')}）を自動で募集開始しました。`,
+      data: { propertyId },
+      read: false,
+      createdAt: Timestamp.now(),
+    });
+
+    await sendPushNotification(property.hostId, {
+      title: '🤖 自動公開完了',
+      body: `${property.name}のクルー募集を開始しました`,
+      data: { propertyId, type: 'task_auto_published' },
+    });
+  }
+}
+
+// ============================================
+// Stripe Webhook Handler (送金通知用)
+// ============================================
+
+/**
+ * Stripe Webhookエンドポイント
+ *
+ * Payment系:
+ * - checkout.session.completed: オーナーの仮払い完了
+ * - payment_intent.succeeded: エスクロー決済の最終確定
+ *
+ * Transfer/Payout系:
+ * - transfer.created: Connectアカウントへの送金開始
+ * - payout.paid: クルーへの銀行口座送金完了
+ *
+ * Connect Account系:
+ * - account.updated: クルーの本人確認完了
+ * - capability.updated: 支払い能力の有効化
+ */
+export const stripeWebhook = onRequest(
+  {
+    region: 'asia-northeast1',
+    secrets: [stripeSecretKey, stripeWebhookSecret],
+  },
+  async (req, res) => {
+    if (req.method !== 'POST') {
+      res.status(405).send('Method Not Allowed');
+      return;
+    }
+
+    const sig = req.headers['stripe-signature'];
+    if (!sig) {
+      res.status(400).send('Missing stripe-signature header');
+      return;
+    }
+
+    let event: Stripe.Event;
+
+    try {
+      event = getStripe().webhooks.constructEvent(
+        req.rawBody,
+        sig,
+        stripeWebhookSecret.value().trim()
+      );
+    } catch (err: any) {
+      console.error('[stripeWebhook] Signature verification failed:', err.message);
+      res.status(400).send(`Webhook Error: ${err.message}`);
+      return;
+    }
+
+    console.log(`[stripeWebhook] Received event: ${event.type}`);
+
+    try {
+      switch (event.type) {
+        case 'transfer.created': {
+          // Connectアカウントへの送金開始
+          const transfer = event.data.object as Stripe.Transfer;
+          const taskId = transfer.metadata?.taskId;
+          const crewId = transfer.metadata?.crewId;
+
+          if (crewId && taskId) {
+            await db.collection('notifications').add({
+              userId: crewId,
+              type: 'payout_initiated',
+              title: '🏦 送金処理を開始しました',
+              body: `¥${(transfer.amount).toLocaleString()}の送金処理を開始しました。`,
+              data: { taskId, amount: String(transfer.amount) },
+              read: false,
+              createdAt: Timestamp.now(),
+            });
+
+            await sendPushNotification(crewId, {
+              title: '🏦 送金開始',
+              body: `¥${(transfer.amount).toLocaleString()}の送金処理を開始しました`,
+              data: { taskId, type: 'payout_initiated' },
+            });
+
+            console.log(`[stripeWebhook] Notified crew ${crewId} of transfer initiation`);
+          }
+          break;
+        }
+
+        case 'payout.paid': {
+          // 銀行口座への着金完了
+          const payout = event.data.object as Stripe.Payout;
+          const connectedAccountId = (event.account as string) || '';
+
+          if (connectedAccountId) {
+            // Connectアカウントからユーザーを特定
+            const usersSnapshot = await db
+              .collection('users')
+              .where('stripeAccountId', '==', connectedAccountId)
+              .limit(1)
+              .get();
+
+            if (!usersSnapshot.empty) {
+              const userId = usersSnapshot.docs[0].id;
+
+              await db.collection('notifications').add({
+                userId: userId,
+                type: 'payout_completed',
+                title: '💵 入金が完了しました',
+                body: `¥${(payout.amount).toLocaleString()}が銀行口座に入金されました。`,
+                data: { amount: String(payout.amount) },
+                read: false,
+                createdAt: Timestamp.now(),
+              });
+
+              await sendPushNotification(userId, {
+                title: '💵 入金完了！',
+                body: `¥${(payout.amount).toLocaleString()}が口座に入金されました`,
+                data: { type: 'payout_completed', amount: String(payout.amount) },
+              });
+
+              console.log(`[stripeWebhook] Notified user ${userId} of payout completion`);
+            }
+          }
+          break;
+        }
+
+        case 'checkout.session.completed': {
+          // オーナーの仮払い完了
+          const session = event.data.object as Stripe.Checkout.Session;
+          const taskId = session.metadata?.taskId;
+          const hostId = session.metadata?.hostId;
+
+          if (hostId && taskId) {
+            // タスク情報を取得
+            const taskDoc = await db.collection('tasks').doc(taskId).get();
+            const taskData = taskDoc.data();
+            const propertyName = taskData?.propertyName || '物件';
+
+            await db.collection('notifications').add({
+              userId: hostId,
+              type: 'payment_authorized',
+              title: '✅ 仮払いが完了しました',
+              body: `${propertyName}の清掃代金の仮払いが完了しました。クルーのマッチングを開始します。`,
+              data: { taskId },
+              read: false,
+              createdAt: Timestamp.now(),
+            });
+
+            await sendPushNotification(hostId, {
+              title: '✅ 仮払い完了',
+              body: `${propertyName}の清掃代金の仮払いが完了しました`,
+              data: { taskId, type: 'payment_authorized' },
+            });
+
+            console.log(`[stripeWebhook] Notified host ${hostId} of checkout completion`);
+          }
+          break;
+        }
+
+        case 'payment_intent.succeeded': {
+          // エスクロー決済の最終確定（キャプチャ完了）
+          const paymentIntent = event.data.object as Stripe.PaymentIntent;
+          const taskId = paymentIntent.metadata?.taskId;
+          const hostId = paymentIntent.metadata?.hostId;
+          const crewId = paymentIntent.metadata?.crewId;
+
+          if (taskId) {
+            // タスク情報を取得
+            const taskDoc = await db.collection('tasks').doc(taskId).get();
+            const taskData = taskDoc.data();
+            const propertyName = taskData?.propertyName || '物件';
+            const amount = paymentIntent.amount;
+
+            // オーナーに決済確定通知
+            if (hostId) {
+              await db.collection('notifications').add({
+                userId: hostId,
+                type: 'payment_captured',
+                title: '💳 決済が確定しました',
+                body: `${propertyName}の清掃代金¥${amount.toLocaleString()}の決済が確定しました。`,
+                data: { taskId, amount: String(amount) },
+                read: false,
+                createdAt: Timestamp.now(),
+              });
+
+              await sendPushNotification(hostId, {
+                title: '💳 決済確定',
+                body: `${propertyName}の決済が確定しました`,
+                data: { taskId, type: 'payment_captured' },
+              });
+
+              console.log(`[stripeWebhook] Notified host ${hostId} of payment capture`);
+            }
+
+            // クルーにも決済確定を通知（報酬確定の意味で）
+            if (crewId) {
+              await db.collection('notifications').add({
+                userId: crewId,
+                type: 'earnings_confirmed',
+                title: '🎉 報酬が確定しました',
+                body: `${propertyName}の清掃報酬が確定しました。まもなく送金されます。`,
+                data: { taskId },
+                read: false,
+                createdAt: Timestamp.now(),
+              });
+
+              await sendPushNotification(crewId, {
+                title: '🎉 報酬確定！',
+                body: `${propertyName}の報酬が確定しました`,
+                data: { taskId, type: 'earnings_confirmed' },
+              });
+
+              console.log(`[stripeWebhook] Notified crew ${crewId} of earnings confirmation`);
+            }
+          }
+          break;
+        }
+
+        case 'payment_intent.amount_capturable_updated': {
+          // 仮押さえ（オーソリ）が完了してキャプチャ可能になった
+          const paymentIntent = event.data.object as Stripe.PaymentIntent;
+          const taskId = paymentIntent.metadata?.taskId;
+          const hostId = paymentIntent.metadata?.hostId;
+          const crewId = paymentIntent.metadata?.crewId;
+
+          if (taskId && paymentIntent.amount_capturable > 0) {
+            // タスク情報を取得
+            const taskDoc = await db.collection('tasks').doc(taskId).get();
+            const taskData = taskDoc.data();
+            const propertyName = taskData?.propertyName || '物件';
+            const amount = paymentIntent.amount_capturable;
+
+            // オーナーに通知
+            if (hostId) {
+              await db.collection('notifications').add({
+                userId: hostId,
+                type: 'payment_hold_confirmed',
+                title: '💳 支払いの仮押さえが完了しました',
+                body: `${propertyName}の清掃代金¥${amount.toLocaleString()}が仮押さえされました。清掃完了後に確定されます。`,
+                data: { taskId, amount: String(amount) },
+                read: false,
+                createdAt: Timestamp.now(),
+              });
+
+              await sendPushNotification(hostId, {
+                title: '💳 仮押さえ完了',
+                body: `${propertyName}の代金が仮押さえされました`,
+                data: { taskId, type: 'payment_hold_confirmed' },
+              });
+
+              console.log(`[stripeWebhook] Notified host ${hostId} of payment hold`);
+            }
+
+            // クルーにも通知（報酬が確保されたことを知らせる）
+            if (crewId) {
+              await db.collection('notifications').add({
+                userId: crewId,
+                type: 'payment_secured',
+                title: '🔒 報酬が確保されました',
+                body: `${propertyName}の報酬¥${amount.toLocaleString()}がエスクローで確保されました。清掃完了後に支払われます。`,
+                data: { taskId, amount: String(amount) },
+                read: false,
+                createdAt: Timestamp.now(),
+              });
+
+              await sendPushNotification(crewId, {
+                title: '🔒 報酬確保',
+                body: `${propertyName}の報酬がエスクローで確保されました`,
+                data: { taskId, type: 'payment_secured' },
+              });
+
+              console.log(`[stripeWebhook] Notified crew ${crewId} of payment secured`);
+            }
+          }
+          break;
+        }
+
+        case 'account.updated': {
+          // クルーの本人確認完了
+          const account = event.data.object as Stripe.Account;
+          const connectedAccountId = account.id;
+
+          // Connectアカウントからユーザーを特定
+          const usersSnapshot = await db
+            .collection('users')
+            .where('stripeAccountId', '==', connectedAccountId)
+            .limit(1)
+            .get();
+
+          if (!usersSnapshot.empty) {
+            const userDoc = usersSnapshot.docs[0];
+            const userId = userDoc.id;
+            const userData = userDoc.data();
+            const previousStatus = userData.stripeVerificationStatus;
+
+            // 本人確認が完了して、報酬を受け取れる状態になったかチェック
+            const isVerified = account.details_submitted && account.payouts_enabled;
+            const wasNotVerified = previousStatus !== 'verified';
+
+            if (isVerified && wasNotVerified) {
+              // ステータスを更新
+              await db.collection('users').doc(userId).update({
+                stripeVerificationStatus: 'verified',
+                stripeVerifiedAt: Timestamp.now(),
+              });
+
+              await db.collection('notifications').add({
+                userId: userId,
+                type: 'account_verified',
+                title: '🎊 本人確認が完了しました！',
+                body: 'おめでとうございます！これで清掃の報酬を受け取れるようになりました。さっそく仕事を探しましょう！',
+                data: {},
+                read: false,
+                createdAt: Timestamp.now(),
+              });
+
+              await sendPushNotification(userId, {
+                title: '🎊 本人確認完了！',
+                body: '報酬を受け取れるようになりました。仕事を探しましょう！',
+                data: { type: 'account_verified' },
+              });
+
+              console.log(`[stripeWebhook] Notified user ${userId} of account verification`);
+            } else if (!isVerified && account.requirements?.currently_due?.length) {
+              // 追加情報が必要な場合
+              const pendingItems = account.requirements.currently_due.length;
+
+              await db.collection('users').doc(userId).update({
+                stripeVerificationStatus: 'pending',
+                stripeVerificationPendingItems: account.requirements.currently_due,
+              });
+
+              await db.collection('notifications').add({
+                userId: userId,
+                type: 'account_action_required',
+                title: '⚠️ 追加情報が必要です',
+                body: `本人確認を完了するには、あと${pendingItems}項目の情報が必要です。`,
+                data: { pendingItems: String(pendingItems) },
+                read: false,
+                createdAt: Timestamp.now(),
+              });
+
+              await sendPushNotification(userId, {
+                title: '⚠️ 追加情報が必要',
+                body: '本人確認を完了するための情報が必要です',
+                data: { type: 'account_action_required' },
+              });
+
+              console.log(`[stripeWebhook] Notified user ${userId} of pending verification`);
+            }
+          }
+          break;
+        }
+
+        case 'capability.updated': {
+          // 支払い能力が有効になった時
+          const capability = event.data.object as Stripe.Capability;
+          const connectedAccountId = capability.account as string;
+
+          // transfers能力が有効になった場合のみ通知
+          if (capability.id === 'transfers' && capability.status === 'active') {
+            const usersSnapshot = await db
+              .collection('users')
+              .where('stripeAccountId', '==', connectedAccountId)
+              .limit(1)
+              .get();
+
+            if (!usersSnapshot.empty) {
+              const userId = usersSnapshot.docs[0].id;
+
+              await db.collection('notifications').add({
+                userId: userId,
+                type: 'transfers_enabled',
+                title: '💰 報酬受取が有効になりました',
+                body: '銀行口座への送金が可能になりました。清掃完了後、自動的に報酬が振り込まれます。',
+                data: {},
+                read: false,
+                createdAt: Timestamp.now(),
+              });
+
+              await sendPushNotification(userId, {
+                title: '💰 報酬受取有効',
+                body: '清掃完了後、報酬が自動的に振り込まれます',
+                data: { type: 'transfers_enabled' },
+              });
+
+              console.log(`[stripeWebhook] Notified user ${userId} of transfers capability enabled`);
+            }
+          }
+          break;
+        }
+
+        default:
+          console.log(`[stripeWebhook] Unhandled event type: ${event.type}`);
+      }
+
+      res.status(200).json({ received: true });
+    } catch (error) {
+      console.error('[stripeWebhook] Error processing event:', error);
+      res.status(500).send('Internal Server Error');
     }
   }
 );

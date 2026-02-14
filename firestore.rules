@@ -15,6 +15,12 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isAuthenticated();
       allow write: if isOwner(userId);
+
+      // User Settings Subcollection
+      match /settings/{settingId} {
+        allow read: if isAuthenticated() && request.auth.uid == userId;
+        allow write: if isAuthenticated() && request.auth.uid == userId;
+      }
     }
 
     // Properties Collection
@@ -43,6 +49,29 @@ service cloud.firestore {
         allow create: if isAuthenticated()
           && request.resource.data.senderId == request.auth.uid;
         allow update, delete: if false;
+      }
+
+      // Cleaning Photos Subcollection (Phase 5: Photo reports)
+      match /cleaningPhotos/{photoId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated();
+        allow update, delete: if isAuthenticated()
+          && resource.data.uploadedBy == request.auth.uid;
+      }
+
+      // AI Analysis Subcollection (Phase 5: AI evaluation)
+      match /aiAnalysis/{analysisId} {
+        allow read: if isAuthenticated();
+        allow create: if false; // Only Cloud Functions
+        allow update, delete: if false;
+      }
+
+      // Issue Reports Subcollection (Phase 5: Issue reports)
+      match /issueReports/{reportId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated();
+        allow update: if isAuthenticated();
+        allow delete: if false;
       }
     }
 
@@ -73,6 +102,28 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // Chat Threads Collection (新チャットシステム)
+    match /chatThreads/{threadId} {
+      allow read: if isAuthenticated()
+        && (resource.data.hostId == request.auth.uid
+            || resource.data.crewId == request.auth.uid);
+      allow create: if false; // Cloud Functionsのみ
+      allow update: if isAuthenticated()
+        && (resource.data.hostId == request.auth.uid
+            || resource.data.crewId == request.auth.uid);
+      allow delete: if false;
+    }
+
+    // Chat Messages Collection (新チャットシステム)
+    match /chatMessages/{messageId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && request.resource.data.senderId == request.auth.uid;
+      allow update: if isAuthenticated()
+        && resource.data.senderId != request.auth.uid; // 相手のメッセージを既読にする
+      allow delete: if false;
+    }
+
     // Registered Properties Collection (Airbnb物件登録)
     // TODO: 本番では認証を必須にする
     match /registeredProperties/{propertyId} {
@@ -85,6 +136,35 @@ service cloud.firestore {
     match /publishedTasks/{taskId} {
       allow read: if true;  // 誰でも閲覧可能（クルーが案件を見る）
       allow write: if true; // 開発中は誰でも書き込み可能
+    }
+
+    // Reservations Collection (予約情報 - iCal連動)
+    match /reservations/{reservationId} {
+      allow read: if true;  // 開発中は誰でも閲覧可能
+      allow write: if true; // Cloud Functionsが書き込み
+    }
+
+    // Cleaning Photos Collection (清掃写真)
+    match /cleaningPhotos/{photoId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated();
+      allow update, delete: if isAuthenticated()
+        && resource.data.uploadedBy == request.auth.uid;
+    }
+
+    // Issue Reports Collection (問題報告)
+    match /issueReports/{reportId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated();
+      allow delete: if false;
+    }
+
+    // AI Analysis Results Collection (AI判定結果)
+    match /aiAnalysisResults/{analysisId} {
+      allow read: if isAuthenticated();
+      allow create: if false; // Only Cloud Functions
+      allow update, delete: if false;
     }
   }
 }

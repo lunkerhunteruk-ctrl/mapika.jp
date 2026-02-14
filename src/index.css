@@ -127,3 +127,115 @@ html {
 .animate-border-pulse {
   animation: border-pulse 2s ease-in-out infinite;
 }
+
+/* Mapika Map Marker Animations */
+
+/* ポワンポワン点滅（全マーカー共通） */
+@keyframes marker-glow {
+  0%, 100% {
+    box-shadow: 0 0 8px 2px currentColor;
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 16px 6px currentColor;
+    transform: scale(1.05);
+  }
+}
+
+.animate-marker-glow {
+  animation: marker-glow 2s ease-in-out infinite;
+}
+
+/* ゴールド用キラキラエフェクト */
+@keyframes gold-sparkle {
+  0%, 100% {
+    box-shadow:
+      0 0 10px 2px #F59E0B,
+      0 0 20px 4px rgba(245, 158, 11, 0.5),
+      0 0 30px 6px rgba(245, 158, 11, 0.3);
+    transform: scale(1);
+  }
+  25% {
+    box-shadow:
+      0 0 15px 4px #FBBF24,
+      0 0 25px 8px rgba(251, 191, 36, 0.6),
+      0 0 35px 10px rgba(251, 191, 36, 0.3);
+    transform: scale(1.08);
+  }
+  50% {
+    box-shadow:
+      0 0 20px 6px #FCD34D,
+      0 0 30px 10px rgba(252, 211, 77, 0.5),
+      0 0 40px 12px rgba(252, 211, 77, 0.2);
+    transform: scale(1.05);
+  }
+  75% {
+    box-shadow:
+      0 0 12px 3px #F59E0B,
+      0 0 22px 6px rgba(245, 158, 11, 0.5),
+      0 0 32px 8px rgba(245, 158, 11, 0.3);
+    transform: scale(1.1);
+  }
+}
+
+@keyframes sparkle-star {
+  0%, 100% {
+    opacity: 0;
+    transform: scale(0) rotate(0deg);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1) rotate(180deg);
+  }
+}
+
+.animate-gold-sparkle {
+  animation: gold-sparkle 1.5s ease-in-out infinite;
+}
+
+.animate-sparkle-star {
+  animation: sparkle-star 2s ease-in-out infinite;
+}
+
+.animate-sparkle-star-delayed {
+  animation: sparkle-star 2s ease-in-out infinite 0.5s;
+}
+
+.animate-sparkle-star-delayed-2 {
+  animation: sparkle-star 2s ease-in-out infinite 1s;
+}
+
+/* 緊急案件用 - 赤い高速点滅エフェクト */
+@keyframes emergency-pulse {
+  0%, 100% {
+    box-shadow:
+      0 0 8px 2px #EF4444,
+      0 0 16px 4px rgba(239, 68, 68, 0.5);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow:
+      0 0 16px 6px #F87171,
+      0 0 28px 10px rgba(248, 113, 113, 0.6);
+    transform: scale(1.08);
+  }
+}
+
+@keyframes emergency-border-pulse {
+  0%, 100% {
+    border-color: #EF4444;
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4);
+  }
+  50% {
+    border-color: #DC2626;
+    box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.2);
+  }
+}
+
+.animate-emergency-pulse {
+  animation: emergency-pulse 0.8s ease-in-out infinite;
+}
+
+.animate-emergency-border-pulse {
+  animation: emergency-border-pulse 0.8s ease-in-out infinite;
+}

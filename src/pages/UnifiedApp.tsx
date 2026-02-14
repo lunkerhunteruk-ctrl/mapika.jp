@@ -5,10 +5,13 @@ import { TaskWorkflow } from '@/components/crew/TaskWorkflow';
 import {
   PriceRatingBadge,
   PRICE_RATING_FILTER_OPTIONS,
-  getPriceRatingInfo,
+  filterByPriceRating,
   getPriceRatingFromAmount,
   type PriceRatingLevel,
 } from '@/components/crew/PriceRating';
+import { ReferralQRSection } from '@/components/crew/ReferralQRSection';
+import { CreditBalanceCard } from '@/components/crew/CreditBalanceCard';
+import { NotificationBell } from '@/components/NotificationBell';
 import { PropertyStatusDemo } from '@/components/host/PropertyStatusCard';
 import { liff } from '@/lib/liff';
 import { db, auth } from '@/lib/firebase';
@@ -23,8 +26,12 @@ import {
 } from 'firebase/firestore';
 import { signInWithCustomToken } from 'firebase/auth';
 import { getFunctions, httpsCallable } from 'firebase/functions';
-import type { TaskForMap } from '@/types';
-import type { CleaningReport } from '@/components/crew/CleaningReportForm';
+import type { TaskForMap, Reservation, CleaningPhoto, AIAnalysisResult, IssueReport } from '@/types';
+import { CalendarView, type CalendarEvent } from '@/components/host/CalendarView';
+import { ScheduleView } from '@/components/host/ScheduleView';
+import { DayDetailModal } from '@/components/host/DayDetailModal';
+import { ChatInbox } from '@/components/chat/ChatInbox';
+import { ReviewModal } from '@/components/review/ReviewModal';
 
 // 2点間の距離を計算（km）- Haversine formula
 function calculateDistance(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -217,6 +224,7 @@ const MOCK_TASKS: TaskForMap[] = MOCK_TASKS_RAW.map(task => ({
     estimated_hours: task.pricing.estimated_hours,
   },
   is_emergency: task.is_emergency,
+  requires_photo_report: false,
   geo: task.geo,
   assignedCrewId: null,
   matchedAt: null,
@@ -330,6 +338,22 @@ async function savePublishedTaskToFirestore(task: TaskForMap): Promise<string | 
   return null;
 }
 
+// ホストのStripe設定状態をチェック
+async function checkHostStripeSetup(): Promise<{ ready: boolean; hasCustomer: boolean; hasPaymentMethod: boolean }> {
+  try {
+    const { checkHostStripeStatus } = await import('@/lib/functions');
+    const status = await checkHostStripeStatus();
+    return {
+      ready: status.hasCustomer && status.hasPaymentMethod,
+      hasCustomer: status.hasCustomer,
+      hasPaymentMethod: status.hasPaymentMethod,
+    };
+  } catch (e) {
+    console.error('[Stripe] Failed to check status:', e);
+    return { ready: false, hasCustomer: false, hasPaymentMethod: false };
+  }
+}
+
 // Firestoreから物件を削除
 async function deletePropertiesFromFirestore(ids: string[]): Promise<boolean> {
   try {
@@ -400,6 +424,18 @@ const StatusIcon = ({ type, className = "w-4 h-4", style }: { type: string; clas
     emergency: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>,
     target: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>,
     loader: <svg className={`${className} animate-spin`} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="12" cy="12" r="10" strokeDasharray="60" strokeDashoffset="20"/></svg>,
+    inbox: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>,
+    clipboard: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14l2 2 4-4"/></svg>,
+    money: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="12" cy="12" r="10"/><path d="M12 6v12M8 10h8M8 14h8"/></svg>,
+    hourglass: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M5 22h14M5 2h14M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2M7 22v-4.172a2 2 0 0 1 .586-1.414L12 12 7.586 7.414A2 2 0 0 1 7 6.172V2"/></svg>,
+    star: <svg className={className} style={style} fill="currentColor" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>,
+    emptyInbox: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path d="M3 12h4l3 9 4-18 3 9h4M3 12v7a2 2 0 002 2h14a2 2 0 002-2v-7"/></svg>,
+    package: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M16.5 9.4l-9-5.19M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>,
+    creditCard: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>,
+    fire: <svg className={className} style={style} fill="currentColor" viewBox="0 0 24 24"><path d="M13.5 4.06c0 1.336-1.616 2.005-2.56 1.06l-.5-.5a1 1 0 00-1.414 0l-1.06 1.06a1 1 0 000 1.414l.5.5c.945.945.276 2.56-1.06 2.56H6.03a1 1 0 00-1 1v1.5a1 1 0 001 1h1.376c1.336 0 2.005 1.616 1.06 2.56l-.5.5a1 1 0 000 1.414l1.06 1.06a1 1 0 001.414 0l.5-.5c.945-.945 2.56-.276 2.56 1.06v1.376a1 1 0 001 1h1.5a1 1 0 001-1v-1.376c0-1.336 1.616-2.005 2.56-1.06l.5.5a1 1 0 001.414 0l1.06-1.06a1 1 0 000-1.414l-.5-.5c-.945-.945-.276-2.56 1.06-2.56h1.376a1 1 0 001-1v-1.5a1 1 0 00-1-1h-1.376c-1.336 0-2.005-1.616-1.06-2.56l.5-.5a1 1 0 000-1.414l-1.06-1.06a1 1 0 00-1.414 0l-.5.5c-.945.945-2.56.276-2.56-1.06V4.06a1 1 0 00-1-1h-1.5a1 1 0 00-1 1zM12 13a1 1 0 100-2 1 1 0 000 2z"/></svg>,
+    thumbsup: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M14 10h4.764a2 2 0 011.789 2.894l-3.5 7A2 2 0 0115.263 21h-4.017c-.163 0-.326-.02-.485-.06L7 20m7-10V5a2 2 0 00-2-2h-.095c-.5 0-.905.405-.905.905 0 .714-.211 1.412-.608 2.006L7 11v9m7-10h-2M7 20H5a2 2 0 01-2-2v-6a2 2 0 012-2h2.5"/></svg>,
+    book: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>,
+    handshake: <svg className={className} style={style} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M7 11.5V14m0-2.5v-6a1.5 1.5 0 113 0m-3 6a1.5 1.5 0 00-3 0v2a7.5 7.5 0 0015 0v-5a1.5 1.5 0 00-3 0m-6-3V11m0-5.5v-1a1.5 1.5 0 013 0v1m0 0V11m0-5.5a1.5 1.5 0 013 0v3m0 0V11"/></svg>,
   };
   return icons[type] || null;
 };
@@ -414,7 +450,9 @@ const isDemo = () => {
 };
 
 type UserRole = 'crew' | 'host' | null;
-type TabType = 'map' | 'list' | 'mypage' | 'register';
+// ホスト用: calendar, schedule, map, properties, active
+// クルー用: map, list, in_progress, completed, mypage
+type TabType = 'map' | 'list' | 'mypage' | 'register' | 'in_progress' | 'completed' | 'calendar' | 'schedule' | 'properties' | 'active' | 'chat';
 type HostViewMode = 'properties' | 'map';
 
 // Airbnbから取得した物件データ
@@ -548,22 +586,39 @@ export function UnifiedApp() {
   });
 
   // UI状態
-  const [activeTab, setActiveTab] = useState<TabType>('map');
+  // ホストはcalendarをデフォルトに、クルーはmapをデフォルトに
+  const [activeTab, setActiveTab] = useState<TabType>(() => {
+    const savedRole = localStorage.getItem('mapika_user_role');
+    return savedRole === 'host' ? 'calendar' : 'map';
+  });
   const [selectedTask, setSelectedTask] = useState<TaskForMap | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [workflowTask, setWorkflowTask] = useState<TaskForMap | null>(null);
+
+  // 評価モーダル
+  const [reviewModalTask, setReviewModalTask] = useState<TaskForMap | null>(null);
+  const [reviewModalHostId, setReviewModalHostId] = useState<string | null>(null);
+
+  // Phase 5: Photo reports and AI analysis
+  const [cleaningPhotos, setCleaningPhotos] = useState<CleaningPhoto[]>([]);
+  const [aiAnalysis, setAiAnalysis] = useState<AIAnalysisResult | null>(null);
+  const [issueReports, setIssueReports] = useState<IssueReport[]>([]);
 
   // フィルター
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [selectedRadius, setSelectedRadius] = useState<number>(0); // デフォルトは全て表示
   const [selectedRating, setSelectedRating] = useState<number>(0);
   const [showFilters, setShowFilters] = useState(false);
-  const [isLocating, setIsLocating] = useState(false);
 
   // 並べ替え・金額フィルター
   const [sortBy, setSortBy] = useState<'none' | 'price-high' | 'distance' | 'rating'>('none');
   const [priceMin, setPriceMin] = useState<number>(0);
   const [priceMax, setPriceMax] = useState<number>(0);
+
+  // 日付・時刻フィルター（クルー用）
+  const [filterDate, setFilterDate] = useState<string>(''); // YYYY-MM-DD形式
+  const [filterTimeStart, setFilterTimeStart] = useState<string>(''); // HH:MM形式
+  const [filterTimeEnd, setFilterTimeEnd] = useState<string>(''); // HH:MM形式
 
   // Host用
   const [showStatusDemo, setShowStatusDemo] = useState(false);
@@ -591,10 +646,28 @@ export function UnifiedApp() {
   const [isGeocodingAddress, setIsGeocodingAddress] = useState(false);
   const [isSearchingCrew, setIsSearchingCrew] = useState(false);
   const [showPublishedModal, setShowPublishedModal] = useState(false);
+  const [customCleaningFee, setCustomCleaningFee] = useState<number | null>(null);
   const [publishedTasks, setPublishedTasks] = useState<TaskForMap[]>([]);
+  const [reservations, setReservations] = useState<Reservation[]>([]);
+  const [showPropertyRegisterModal, setShowPropertyRegisterModal] = useState(false);
   const [isLoadingProperties, setIsLoadingProperties] = useState(true);
   const [, setLastRefreshed] = useState<Date | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+
+  // Stripe設定モーダル
+  const [showStripeSetupModal, setShowStripeSetupModal] = useState(false);
+  // マピカとは モーダル
+  const [showAboutModal, setShowAboutModal] = useState(false);
+  // プライバシーポリシー モーダル
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [isCheckingStripe, setIsCheckingStripe] = useState(false);
+  const [stripeSetupStep, setStripeSetupStep] = useState<'check' | 'customer' | 'payment' | 'complete'>('check');
+  const [, setStripeClientSecret] = useState<string | null>(null);
+
+  // カレンダー日付詳細モーダル
+  const [selectedDate, setSelectedDate] = useState<Date | null>(null);
+  const [selectedDateEvents, setSelectedDateEvents] = useState<CalendarEvent[]>([]);
+  const [isDayDetailOpen, setIsDayDetailOpen] = useState(false);
 
   // Firebase Authヘルパー - LIFF認証後にカスタムトークンでサインイン
   const signInWithLiffProfile = useCallback(async (userProfile: UserProfile) => {
@@ -1093,39 +1166,171 @@ export function UnifiedApp() {
     };
   }, [demoMode, profile?.userId]); // 認証完了時に再実行
 
+  // Firestoreからリアルタイムで予約データを読み込む（ホスト用）
+  useEffect(() => {
+    // ホストのみ予約データを読み込む
+    if (userRole !== 'host' || (!demoMode && !profile?.userId)) {
+      return;
+    }
+
+    let unsubscribe: (() => void) | null = null;
+    let isComponentMounted = true;
+
+    const setupListener = () => {
+      console.log('[Firestore] Loading reservations...');
+
+      try {
+        unsubscribe = onSnapshot(
+          collection(db, 'reservations'),
+          (snapshot) => {
+            if (!isComponentMounted) return;
+
+            const firestoreReservations: Reservation[] = snapshot.docs.map(doc => ({
+              ...doc.data(),
+              id: doc.id,
+            })) as Reservation[];
+
+            console.log('[Firestore] ✓ Reservations loaded:', firestoreReservations.length);
+            setReservations(firestoreReservations);
+          },
+          (error) => {
+            console.error('[Firestore] ✗ Reservations error:', error);
+          }
+        );
+      } catch (error) {
+        console.error('[Firestore] Reservations setup error:', error);
+      }
+    };
+
+    setupListener();
+
+    return () => {
+      isComponentMounted = false;
+      if (unsubscribe) unsubscribe();
+    };
+  }, [demoMode, userRole, profile?.userId]);
+
   // 位置情報取得
   useEffect(() => {
     if (isLiffReady) {
       // デモモード時またはホストは恩納村に固定
       if (demoMode || userRole === 'host') {
         setUserLocation(ONNA_VILLAGE);
-        setIsLocating(false);
         return;
       }
 
-      setIsLocating(true);
       navigator.geolocation.getCurrentPosition(
         (position) => {
           setUserLocation({
             lat: position.coords.latitude,
             lng: position.coords.longitude,
           });
-          setIsLocating(false);
         },
         () => {
           // 位置情報取得失敗時は沖縄をデフォルトに
           setUserLocation(OKINAWA_CENTER);
-          setIsLocating(false);
         },
         { enableHighAccuracy: true, timeout: 10000 }
       );
     }
   }, [isLiffReady, demoMode, userRole]);
 
+  // 緊急モード判定関数
+  // 条件: チェックイン3時間前まで未マッチング かつ 相場の1.5倍以上で募集
+  const calculateEmergencyStatus = useCallback((task: TaskForMap): boolean => {
+    // 既にマッチング済みなら緊急ではない
+    if (task.status !== 'open') return false;
+
+    // 相場の1.5倍以上でないなら緊急ではない
+    if (!task.marketAverage || task.pricing.amount < task.marketAverage * 1.5) return false;
+
+    // チェックイン時刻を計算（scheduledDate + checkoutTime + 清掃時間を考慮）
+    // 通常チェックインはチェックアウトの数時間後
+    if (!task.scheduledDate?.seconds) return false;
+
+    const now = new Date();
+    const taskDate = new Date(task.scheduledDate.seconds * 1000);
+
+    // チェックアウト時刻をパース
+    const checkoutTime = task.checkoutTime || '10:00';
+    const [checkoutHours, checkoutMinutes] = checkoutTime.split(':').map(Number);
+    taskDate.setHours(checkoutHours, checkoutMinutes, 0, 0);
+
+    // チェックアウト時刻から3時間以内なら緊急
+    const threeHoursInMs = 3 * 60 * 60 * 1000;
+    const timeUntilCheckout = taskDate.getTime() - now.getTime();
+
+    // チェックアウト3時間前以内で、まだチェックアウト時刻を過ぎていない
+    return timeUntilCheckout <= threeHoursInMs && timeUntilCheckout > 0;
+  }, []);
+
   // タスクフィルタリング（MOCK_TASKSと公開されたタスクを結合）
-  const allTasks = useMemo(() => [...MOCK_TASKS, ...publishedTasks], [publishedTasks]);
+  // クルービューではモックデータを非表示（userRoleがnullの場合も非表示）
+  const allTasks = useMemo(() => {
+    const baseTasks = userRole === 'host'
+      ? [...MOCK_TASKS, ...publishedTasks]
+      : publishedTasks;
+
+    // 緊急ステータスを動的に計算
+    return baseTasks.map(task => ({
+      ...task,
+      is_emergency: task.is_emergency || calculateEmergencyStatus(task),
+    }));
+  }, [publishedTasks, userRole, calculateEmergencyStatus]);
+
+  // ホスト用: 緊急ステータス付きの公開タスク
+  const publishedTasksWithEmergency = useMemo(() => {
+    return publishedTasks.map(task => ({
+      ...task,
+      is_emergency: task.is_emergency || calculateEmergencyStatus(task),
+    }));
+  }, [publishedTasks, calculateEmergencyStatus]);
+
   const { tasks } = useMemo(() => {
     let filtered = allTasks;
+
+    // クルービューでは「募集中(open)」のタスクのみ表示
+    // マッチング済み・進行中のタスクは非表示（スロット売り切れ）
+    if (userRole === 'crew' || userRole === null) {
+      filtered = filtered.filter((task) => task.status === 'open');
+    }
+
+    // 日付フィルター（クルー用）
+    if (filterDate && userRole === 'crew') {
+      const filterDateObj = new Date(filterDate);
+      filtered = filtered.filter((task) => {
+        if (!task.scheduledDate?.seconds) return true;
+        const taskDate = new Date(task.scheduledDate.seconds * 1000);
+        return (
+          taskDate.getFullYear() === filterDateObj.getFullYear() &&
+          taskDate.getMonth() === filterDateObj.getMonth() &&
+          taskDate.getDate() === filterDateObj.getDate()
+        );
+      });
+    }
+
+    // 時刻フィルター（クルー用）- 清掃開始時刻でフィルタリング
+    if ((filterTimeStart || filterTimeEnd) && userRole === 'crew') {
+      filtered = filtered.filter((task) => {
+        const cleaningTime = task.cleaningStartTime || task.checkoutTime || '10:00';
+        const [hours, minutes] = cleaningTime.split(':').map(Number);
+        const taskMinutes = hours * 60 + minutes;
+
+        if (filterTimeStart) {
+          const [startH, startM] = filterTimeStart.split(':').map(Number);
+          const startMinutes = startH * 60 + startM;
+          if (taskMinutes < startMinutes) return false;
+        }
+
+        if (filterTimeEnd) {
+          const [endH, endM] = filterTimeEnd.split(':').map(Number);
+          const endMinutes = endH * 60 + endM;
+          if (taskMinutes > endMinutes) return false;
+        }
+
+        return true;
+      });
+    }
 
     // 距離フィルター
     if (userLocation && selectedRadius > 0) {
@@ -1138,9 +1343,9 @@ export function UnifiedApp() {
       });
     }
 
-    // レーティングフィルター
-    if (selectedRating > 0) {
-      filtered = filtered.filter((task) => (task.priceRating || 3) >= selectedRating);
+    // レーティングフィルター（カラー別: 0=すべて, 5=ゴールド, 4=ブルー, 3=グリーン, -1=グレー(★1-2)）
+    if (selectedRating !== 0) {
+      filtered = filtered.filter((task) => filterByPriceRating(task.priceRating || 3, selectedRating));
     }
 
     // 金額範囲フィルター
@@ -1167,17 +1372,78 @@ export function UnifiedApp() {
     }
 
     return { tasks: filtered, nearbyCount: filtered.length, totalCount: allTasks.length };
-  }, [allTasks, userLocation, selectedRadius, selectedRating, priceMin, priceMax, sortBy]);
+  }, [allTasks, userLocation, selectedRadius, selectedRating, priceMin, priceMax, sortBy, userRole, filterDate, filterTimeStart, filterTimeEnd]);
+
+  // 進行中タスク（自分が担当しているタスク）
+  const inProgressTasks = useMemo(() => {
+    if (!profile?.userId) return [];
+    return allTasks.filter(
+      (task) =>
+        task.assignedCrewId === profile.userId &&
+        (task.status === 'matched' || task.status === 'in_progress' || task.status === 'reviewing')
+    );
+  }, [allTasks, profile?.userId]);
+
+  // 完了済みタスク（自分が担当したタスク）
+  const completedTasks = useMemo(() => {
+    if (!profile?.userId) return [];
+    return allTasks.filter(
+      (task) => task.assignedCrewId === profile.userId && task.status === 'completed'
+    );
+  }, [allTasks, profile?.userId]);
 
   // ハンドラー
-  const handleTaskClick = useCallback((task: TaskForMap) => {
+  const handleTaskClick = useCallback(async (task: TaskForMap) => {
     setSelectedTask(task);
     setIsDrawerOpen(true);
+
+    // Reset previous data
+    setCleaningPhotos([]);
+    setAiAnalysis(null);
+    setIssueReports([]);
+
+    // Fetch photo reports, AI analysis, and issue reports for completed/reviewing tasks
+    if (['in_progress', 'reviewing', 'completed'].includes(task.status)) {
+      try {
+        // Fetch cleaning photos
+        const photosSnapshot = await getDocs(collection(db, 'tasks', task.id, 'cleaningPhotos'));
+        const photos = photosSnapshot.docs.map(doc => ({
+          id: doc.id,
+          ...doc.data(),
+        })) as CleaningPhoto[];
+        setCleaningPhotos(photos);
+
+        // Fetch AI analysis
+        const analysisSnapshot = await getDocs(collection(db, 'tasks', task.id, 'aiAnalysis'));
+        if (!analysisSnapshot.empty) {
+          const analysisDoc = analysisSnapshot.docs[0];
+          setAiAnalysis({
+            id: analysisDoc.id,
+            ...analysisDoc.data(),
+          } as AIAnalysisResult);
+        }
+
+        // Fetch issue reports
+        const issuesSnapshot = await getDocs(collection(db, 'tasks', task.id, 'issueReports'));
+        const issues = issuesSnapshot.docs.map(doc => ({
+          id: doc.id,
+          ...doc.data(),
+        })) as IssueReport[];
+        setIssueReports(issues);
+      } catch (error) {
+        console.error('[TaskDetail] Failed to fetch photo reports:', error);
+      }
+    }
   }, []);
 
   const handleCloseDrawer = useCallback(() => {
     setIsDrawerOpen(false);
-    setTimeout(() => setSelectedTask(null), 300);
+    setTimeout(() => {
+      setSelectedTask(null);
+      setCleaningPhotos([]);
+      setAiAnalysis(null);
+      setIssueReports([]);
+    }, 300);
   }, []);
 
   const handleLogin = useCallback(async () => {
@@ -1213,15 +1479,32 @@ export function UnifiedApp() {
     }
   }, []);
 
-  const handleApply = useCallback((taskId: string) => {
+  const handleApply = useCallback(async (taskId: string) => {
     if (!isUserLoggedIn) {
       handleLogin();
       return;
     }
-    console.log('[UnifiedApp] Apply to task:', taskId);
-    alert('案件に応募しました！');
-    handleCloseDrawer();
-  }, [isUserLoggedIn, handleLogin, handleCloseDrawer]);
+    if (!profile?.userId) {
+      alert('ユーザー情報が取得できません');
+      return;
+    }
+
+    try {
+      console.log('[UnifiedApp] Apply to task:', taskId);
+      const { matchTask } = await import('@/lib/functions');
+      const result = await matchTask(taskId, profile.userId);
+
+      if (result.success) {
+        alert('案件に応募しました！マッチングが完了しました。');
+        handleCloseDrawer();
+        // タスクリストはonSnapshotで自動更新される
+      }
+    } catch (error) {
+      console.error('[UnifiedApp] Apply error:', error);
+      const errorMessage = error instanceof Error ? error.message : '応募に失敗しました';
+      alert(`応募に失敗しました: ${errorMessage}`);
+    }
+  }, [isUserLoggedIn, handleLogin, handleCloseDrawer, profile]);
 
   const handleStartWork = useCallback((task: TaskForMap) => {
     if (!isUserLoggedIn) {
@@ -1232,11 +1515,16 @@ export function UnifiedApp() {
     handleCloseDrawer();
   }, [isUserLoggedIn, handleLogin, handleCloseDrawer]);
 
-  const handleCleaningComplete = useCallback((report: CleaningReport) => {
-    console.log('[UnifiedApp] Cleaning completed:', report);
-    alert('清掃レポートを送信しました！');
+  const handleCleaningComplete = useCallback(() => {
+    // CleaningCompletionFlowが内部で全ての処理（写真アップロード、AI評価、ステータス更新）を実行するため、
+    // ここではworkflowを閉じて評価モーダルを表示
+    console.log('[UnifiedApp] Cleaning completed');
+    if (workflowTask) {
+      setReviewModalTask(workflowTask);
+      setReviewModalHostId(workflowTask.hostId);
+    }
     setWorkflowTask(null);
-  }, []);
+  }, [workflowTask]);
 
   // 場所検索
   const handleLocationSearch = useCallback(async () => {
@@ -1526,6 +1814,18 @@ export function UnifiedApp() {
           {/* クルー用: マップタブ時のボタン */}
           {userRole === 'crew' && activeTab === 'map' && (
             <>
+              {/* 現在地に戻るボタン */}
+              {userLocation && (
+                <button
+                  onClick={() => {
+                    setUserLocation({ ...userLocation });
+                  }}
+                  className="w-11 h-11 rounded-xl bg-gray-100 hover:bg-gray-200 flex items-center justify-center transition-colors"
+                  title="現在地に戻る"
+                >
+                  <div className="w-5 h-5 bg-emerald-500 rounded-full border-2 border-white" style={{ boxShadow: '0 0 0 2px #10B981' }} />
+                </button>
+              )}
               <button
                 onClick={() => setShowLocationSearch(true)}
                 className="w-11 h-11 rounded-xl bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-600 transition-colors"
@@ -1546,6 +1846,22 @@ export function UnifiedApp() {
                 <StatusIcon type="filter" className="w-5 h-5" />
               </button>
             </>
+          )}
+
+          {/* 通知ベル */}
+          {isUserLoggedIn && profile?.userId && (
+            <NotificationBell
+              userId={profile.userId}
+              onNotificationClick={(notification) => {
+                // タスク関連の通知の場合、該当タスクを開く
+                if (notification.data?.taskId) {
+                  const task = tasks.find(t => t.id === notification.data?.taskId);
+                  if (task) {
+                    setSelectedTask(task);
+                  }
+                }
+              }}
+            />
           )}
 
           {/* プロフィール/ログインボタン */}
@@ -1586,6 +1902,42 @@ export function UnifiedApp() {
 
       {/* Main Content */}
       <main className="flex-1 relative overflow-hidden">
+        {/* ホスト: カレンダータブ */}
+        {activeTab === 'calendar' && userRole === 'host' && (
+          <div className="h-full w-full">
+            <CalendarView
+              tasks={publishedTasks}
+              reservations={reservations}
+              properties={properties.map(p => ({ id: p.id, name: p.name }))}
+              onDateClick={(date, events) => {
+                setSelectedDate(date);
+                setSelectedDateEvents(events);
+                setIsDayDetailOpen(true);
+              }}
+            />
+          </div>
+        )}
+
+        {/* ホスト: スケジュールタブ */}
+        {activeTab === 'schedule' && userRole === 'host' && (
+          <div className="h-full w-full">
+            <ScheduleView
+              tasks={publishedTasksWithEmergency}
+              reservations={reservations}
+              properties={properties.map(p => ({ id: p.id, name: p.name }))}
+              onTaskClick={handleTaskClick}
+              onAddCleaning={(propertyId, date) => {
+                console.log('[Schedule] Add cleaning for:', propertyId, date);
+                // TODO: タスク作成ダイアログ
+              }}
+              onPropertyClick={(propertyId) => {
+                const prop = properties.find(p => p.id === propertyId);
+                if (prop) setSelectedProperty(prop);
+              }}
+            />
+          </div>
+        )}
+
         {/* マップタブ */}
         {activeTab === 'map' && (
           <>
@@ -1631,19 +1983,22 @@ export function UnifiedApp() {
                             </div>
                           </div>
                           <div>
-                            <p className="text-xs text-gray-500 mb-1 flex items-center gap-1"><StatusIcon type="coin" className="w-3 h-3" /> 報酬</p>
+                            <p className="text-xs text-gray-500 mb-1 flex items-center gap-1"><StatusIcon type="coin" className="w-3 h-3" /> 報酬ランク</p>
                             <div className="flex gap-1 flex-wrap">
                               {PRICE_RATING_FILTER_OPTIONS.map((option) => (
                                 <button
                                   key={option.value}
                                   onClick={() => setSelectedRating(option.value)}
-                                  className={`px-2 py-1 rounded-full text-xs font-medium ${
+                                  className={`px-2.5 py-1.5 rounded-full text-xs font-medium transition-all ${
                                     selectedRating === option.value
-                                      ? 'bg-emerald-500 text-white'
-                                      : 'bg-gray-100 text-gray-600'
+                                      ? 'text-white shadow-md'
+                                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                                   }`}
+                                  style={selectedRating === option.value ? {
+                                    backgroundColor: option.color || BRAND_GREEN
+                                  } : undefined}
                                 >
-                                  {option.emoji} {option.label}
+                                  {option.label}
                                 </button>
                               ))}
                             </div>
@@ -1668,24 +2023,6 @@ export function UnifiedApp() {
                       defaultCenter={{ lat: 26.478, lng: 127.844 }}
                     />
                   </div>
-                )}
-
-                {userLocation && (
-                  <button
-                    onClick={() => {
-                      setIsLocating(true);
-                      navigator.geolocation.getCurrentPosition(
-                        (pos) => {
-                          setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-                          setIsLocating(false);
-                        },
-                        () => setIsLocating(false)
-                      );
-                    }}
-                    className="absolute bottom-32 right-4 w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center z-10"
-                  >
-                    {isLocating ? <StatusIcon type="loader" className="w-6 h-6 text-gray-500" /> : <StatusIcon type="location" className="w-6 h-6" style={{ color: BRAND_GREEN }} />}
-                  </button>
                 )}
               </>
             )}
@@ -1729,64 +2066,113 @@ export function UnifiedApp() {
                         </div>
                       </div>
                       <div>
-                        <p className="text-xs text-gray-500 mb-1 flex items-center gap-1"><StatusIcon type="coin" className="w-3 h-3" /> 報酬</p>
+                        <p className="text-xs text-gray-500 mb-1 flex items-center gap-1"><StatusIcon type="coin" className="w-3 h-3" /> 報酬ランク</p>
                         <div className="flex gap-1 flex-wrap">
                           {PRICE_RATING_FILTER_OPTIONS.map((option) => (
                             <button
                               key={option.value}
                               onClick={() => setSelectedRating(option.value)}
-                              className={`px-2 py-1 rounded-full text-xs font-medium ${
+                              className={`px-2.5 py-1.5 rounded-full text-xs font-medium transition-all ${
                                 selectedRating === option.value
-                                  ? 'bg-emerald-500 text-white'
-                                  : 'bg-gray-100 text-gray-600'
+                                  ? 'text-white shadow-md'
+                                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                               }`}
+                              style={selectedRating === option.value ? {
+                                backgroundColor: option.color || BRAND_GREEN
+                              } : undefined}
                             >
-                              {option.emoji} {option.label}
+                              {option.label}
                             </button>
                           ))}
                         </div>
                       </div>
+                      {/* 日付フィルター */}
+                      <div>
+                        <p className="text-xs text-gray-500 mb-1 flex items-center gap-1">
+                          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                          </svg>
+                          日付
+                        </p>
+                        <div className="flex gap-2 items-center">
+                          <input
+                            type="date"
+                            value={filterDate}
+                            onChange={(e) => setFilterDate(e.target.value)}
+                            className="flex-1 px-2 py-1 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          />
+                          {filterDate && (
+                            <button
+                              onClick={() => setFilterDate('')}
+                              className="text-gray-400 hover:text-gray-600"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {/* 時間帯フィルター */}
+                      <div>
+                        <p className="text-xs text-gray-500 mb-1 flex items-center gap-1">
+                          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                          </svg>
+                          時間帯
+                        </p>
+                        <div className="flex gap-2 items-center">
+                          <input
+                            type="time"
+                            value={filterTimeStart}
+                            onChange={(e) => setFilterTimeStart(e.target.value)}
+                            className="flex-1 px-2 py-1 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            placeholder="開始"
+                          />
+                          <span className="text-gray-400 text-xs">〜</span>
+                          <input
+                            type="time"
+                            value={filterTimeEnd}
+                            onChange={(e) => setFilterTimeEnd(e.target.value)}
+                            className="flex-1 px-2 py-1 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            placeholder="終了"
+                          />
+                          {(filterTimeStart || filterTimeEnd) && (
+                            <button
+                              onClick={() => {
+                                setFilterTimeStart('');
+                                setFilterTimeEnd('');
+                              }}
+                              className="text-gray-400 hover:text-gray-600"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {/* フィルタークリアボタン */}
+                      {(filterDate || filterTimeStart || filterTimeEnd || selectedRadius > 0 || selectedRating > 0) && (
+                        <button
+                          onClick={() => {
+                            setFilterDate('');
+                            setFilterTimeStart('');
+                            setFilterTimeEnd('');
+                            setSelectedRadius(0);
+                            setSelectedRating(0);
+                          }}
+                          className="w-full py-1.5 text-xs text-gray-500 bg-gray-100 rounded-lg hover:bg-gray-200"
+                        >
+                          フィルターをクリア
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
-                <div className="absolute bottom-32 right-4 flex gap-2 z-10">
-                  {/* 現在地に戻るボタン */}
-                  {userLocation && (
-                    <button
-                      onClick={() => {
-                        // 現在地にマップを移動（TaskMapのcenterを更新）
-                        setUserLocation({ ...userLocation });
-                      }}
-                      className="w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center z-10"
-                      title="現在地に戻る"
-                    >
-                      <div className="w-5 h-5 bg-emerald-500 rounded-full border-3 border-white" style={{ boxShadow: '0 0 0 2px #10B981' }} />
-                    </button>
-                  )}
-                  {/* 位置情報を再取得するボタン */}
-                  <button
-                    onClick={() => {
-                      setIsLocating(true);
-                      navigator.geolocation.getCurrentPosition(
-                        (pos) => {
-                          setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-                          setIsLocating(false);
-                        },
-                        () => setIsLocating(false)
-                      );
-                    }}
-                    className="w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center z-10"
-                  >
-                    {isLocating ? <StatusIcon type="loader" className="w-6 h-6 text-gray-500" /> : <StatusIcon type="location" className="w-6 h-6" style={{ color: BRAND_GREEN }} />}
-                  </button>
-                </div>
               </>
             )}
           </>
         )}
 
-        {/* ホスト: 管理物件リスト */}
-        {activeTab === 'list' && userRole === 'host' && (
+        {/* ホスト: 物件タブ (旧 管理物件リスト) */}
+        {activeTab === 'properties' && userRole === 'host' && (
           <div className="p-4 space-y-4 overflow-y-auto h-full pb-40">
             {/* ステータス別サマリー */}
             <div className="bg-white rounded-xl p-4 shadow-sm">
@@ -1821,6 +2207,17 @@ export function UnifiedApp() {
                   </div>
                 ) : (
                   <div className="flex items-center gap-1">
+                    {/* 物件追加ボタン */}
+                    <button
+                      onClick={() => setShowPropertyRegisterModal(true)}
+                      className="p-2 rounded-lg hover:bg-gray-100 text-emerald-500 hover:text-emerald-600 transition-colors"
+                      title="物件を追加"
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <line x1="12" y1="5" x2="12" y2="19"></line>
+                        <line x1="5" y1="12" x2="19" y2="12"></line>
+                      </svg>
+                    </button>
                     {/* 更新ボタン */}
                     <button
                       onClick={handleRefreshProperties}
@@ -2014,11 +2411,11 @@ export function UnifiedApp() {
               <button
                 onClick={() => setShowFilters(!showFilters)}
                 className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 text-sm font-medium transition-colors ${
-                  showFilters || selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none'
+                  showFilters || selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none' || filterDate || filterTimeStart || filterTimeEnd
                     ? 'text-white'
                     : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                 }`}
-                style={showFilters || selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none' ? { backgroundColor: BRAND_GREEN } : undefined}
+                style={showFilters || selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none' || filterDate || filterTimeStart || filterTimeEnd ? { backgroundColor: BRAND_GREEN } : undefined}
               >
                 <StatusIcon type="filter" className="w-4 h-4" />
                 絞り込み
@@ -2122,7 +2519,12 @@ export function UnifiedApp() {
                           }`}
                           style={selectedRating === rating ? { backgroundColor: BRAND_GREEN } : undefined}
                         >
-                          {rating === 0 ? '全て' : `★${rating}以上`}
+                          {rating === 0 ? '全て' : (
+                            <span className="flex items-center gap-0.5">
+                              <StatusIcon type="star" className="w-3 h-3" />
+                              {rating}以上
+                            </span>
+                          )}
                         </button>
                       ))}
                     </div>
@@ -2151,8 +2553,70 @@ export function UnifiedApp() {
                     </div>
                   </div>
 
+                  {/* 日付 */}
+                  <div>
+                    <p className="text-xs text-gray-500 mb-1.5 flex items-center gap-1">
+                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                      </svg>
+                      日付
+                    </p>
+                    <div className="flex gap-2 items-center">
+                      <input
+                        type="date"
+                        value={filterDate}
+                        onChange={(e) => setFilterDate(e.target.value)}
+                        className="flex-1 px-2 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                      {filterDate && (
+                        <button
+                          onClick={() => setFilterDate('')}
+                          className="text-gray-400 hover:text-gray-600 text-sm"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 時間帯 */}
+                  <div>
+                    <p className="text-xs text-gray-500 mb-1.5 flex items-center gap-1">
+                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                      </svg>
+                      時間帯
+                    </p>
+                    <div className="flex gap-2 items-center">
+                      <input
+                        type="time"
+                        value={filterTimeStart}
+                        onChange={(e) => setFilterTimeStart(e.target.value)}
+                        className="flex-1 px-2 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                      <span className="text-gray-400 text-xs">〜</span>
+                      <input
+                        type="time"
+                        value={filterTimeEnd}
+                        onChange={(e) => setFilterTimeEnd(e.target.value)}
+                        className="flex-1 px-2 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                      {(filterTimeStart || filterTimeEnd) && (
+                        <button
+                          onClick={() => {
+                            setFilterTimeStart('');
+                            setFilterTimeEnd('');
+                          }}
+                          className="text-gray-400 hover:text-gray-600 text-sm"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
                   {/* クリアボタン */}
-                  {(selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none') && (
+                  {(selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none' || filterDate || filterTimeStart || filterTimeEnd) && (
                     <button
                       onClick={() => {
                         setSelectedRating(0);
@@ -2160,6 +2624,9 @@ export function UnifiedApp() {
                         setPriceMin(0);
                         setPriceMax(0);
                         setSortBy('none');
+                        setFilterDate('');
+                        setFilterTimeStart('');
+                        setFilterTimeEnd('');
                       }}
                       className="w-full py-2 bg-gray-100 text-gray-600 rounded-lg text-xs font-medium hover:bg-gray-200 transition-colors"
                     >
@@ -2173,59 +2640,349 @@ export function UnifiedApp() {
             {/* 案件リスト */}
             <div className="flex-1 overflow-y-auto px-4 space-y-3">
             {tasks.length === 0 ? (
-                <div className="text-center py-12 text-gray-400">
-                  <p className="text-4xl mb-2">📭</p>
-                  <p>条件に合う案件がありません</p>
+                <div className="text-center py-16 text-gray-400">
+                  <div className="flex justify-center mb-4">
+                    <StatusIcon type="emptyInbox" className="w-16 h-16 text-gray-300" />
+                  </div>
+                  <p className="font-medium text-gray-600">条件に合う案件がありません</p>
+                  <p className="text-sm text-gray-400 mt-1">フィルター条件を変更してみてください</p>
                 </div>
               ) : (
                 tasks.map((task) => {
                   const rating = task.priceRating || 3;
-                  const ratingInfo = getPriceRatingInfo(rating as PriceRatingLevel);
                   const distance = userLocation
                     ? calculateDistance(userLocation.lat, userLocation.lng, task.geo.lat, task.geo.lng)
                     : null;
+
+                  // カラースキーム（Fortniteスタイル）
+                  // 緊急: 赤い高速点滅（チェックイン3時間前 & 相場1.5倍以上）
+                  // ★1-2: スレートグレー（お手軽）- Appleスタイルの洗練されたグレー
+                  // ★3: グリーン（標準）- ブランドカラー
+                  // ★4: ブルー（好条件）- リッチな演出
+                  // ★5: ゴールド（お宝）- ポワンポワンエフェクト
+                  const getCardStyle = () => {
+                    if (task.is_emergency) {
+                      return {
+                        container: 'bg-red-50 border-2 border-red-400 shadow-lg animate-emergency-border-pulse',
+                        isGold: false,
+                        isEmergency: true,
+                      };
+                    }
+                    switch (rating) {
+                      case 5: // ゴールド - お宝案件
+                        return {
+                          container: 'bg-amber-50 border-2 border-amber-400 shadow-lg animate-border-pulse',
+                          isGold: true,
+                          isEmergency: false,
+                        };
+                      case 4: // ブルー - 好条件
+                        return {
+                          container: 'bg-blue-50 border-2 border-blue-400 shadow-md',
+                          isGold: false,
+                          isEmergency: false,
+                        };
+                      case 3: // グリーン - 標準（ブランドカラー）
+                        return {
+                          container: 'bg-white border-2 border-emerald-400 shadow-sm',
+                          isGold: false,
+                          isEmergency: false,
+                        };
+                      case 2: // スレートグレー - お手軽
+                      case 1:
+                      default:
+                        return {
+                          container: 'bg-slate-50 border border-slate-200 shadow-sm',
+                          isGold: false,
+                          isEmergency: false,
+                        };
+                    }
+                  };
+
+                  const cardStyle = getCardStyle();
+
                   return (
                     <button
                       key={task.id}
                       onClick={() => handleTaskClick(task)}
-                      className={`w-full p-4 rounded-xl text-left shadow-sm transition-all ${
-                        task.is_emergency
-                          ? 'bg-red-50 border-2 border-red-200'
-                          : rating >= 4
-                            ? `${ratingInfo.bgColor} border-2 ${ratingInfo.borderColor}`
-                            : 'bg-white border border-gray-100'
-                      }`}
+                      className={`w-full rounded-2xl text-left transition-all hover:shadow-lg active:scale-[0.98] overflow-hidden ${cardStyle.container}`}
+                    >
+                      <div className="flex">
+                        {/* 左側: タスク情報 */}
+                        <div className="flex-1 p-4">
+                          <div className="flex justify-between items-start mb-2">
+                            <span className={`px-2 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 ${
+                              task.is_emergency ? 'bg-red-100 text-red-700' :
+                              rating === 5 ? 'bg-amber-100 text-amber-700' :
+                              rating === 4 ? 'bg-blue-100 text-blue-700' :
+                              rating === 3 ? 'bg-emerald-100 text-emerald-700' :
+                              'bg-slate-100 text-slate-600'
+                            }`}>
+                              <StatusIcon type={task.is_emergency ? 'emergency' : rating >= 4 ? 'sparkle' : 'clock'} className="w-3 h-3" />
+                              {task.is_emergency ? '緊急' :
+                               rating === 5 ? 'お宝' :
+                               rating === 4 ? '好条件' :
+                               rating === 3 ? '標準' : 'お手軽'}
+                            </span>
+                            <span className={`font-bold text-lg ${
+                              task.is_emergency ? 'text-red-600' :
+                              rating === 5 ? 'text-amber-600' :
+                              rating === 4 ? 'text-blue-600' :
+                              rating === 3 ? 'text-emerald-600' :
+                              'text-slate-700'
+                            }`}>
+                              ¥{task.pricing.amount.toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between mb-2">
+                            <PriceRatingBadge level={rating as PriceRatingLevel} size="sm" />
+                            {task.marketAverage && (
+                              <span className="text-xs text-gray-400">相場 ¥{task.marketAverage.toLocaleString()}</span>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <p className="text-sm text-gray-600">{task.checkoutTime} チェックアウト</p>
+                            {distance !== null && (
+                              <span className="text-xs text-gray-500 flex items-center gap-1">
+                                <StatusIcon type="location" className="w-3 h-3" />
+                                {distance < 1 ? `${Math.round(distance * 1000)}m` : `${distance.toFixed(1)}km`}
+                              </span>
+                            )}
+                          </div>
+                          {task.notes && <p className="text-xs text-gray-400 mt-1 truncate">{task.notes}</p>}
+                        </div>
+
+                        {/* 右側: 物件サムネイル */}
+                        <div className="w-24 flex-shrink-0 relative">
+                          {task.photoUrl ? (
+                            <img
+                              src={task.photoUrl}
+                              alt={task.propertyName || '物件'}
+                              className="w-full h-full object-cover"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                            />
+                          ) : (
+                            <div className="w-full h-full bg-gradient-to-br from-gray-100 to-gray-200 flex items-center justify-center">
+                              <svg className="w-8 h-8 text-gray-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+                              </svg>
+                            </div>
+                          )}
+                          {/* ゴールドのキラキラエフェクト */}
+                          {cardStyle.isGold && (
+                            <div className="absolute inset-0 pointer-events-none overflow-hidden">
+                              <div className="absolute top-1 right-1 text-amber-400 animate-sparkle-star text-sm">✦</div>
+                              <div className="absolute bottom-2 left-1 text-amber-300 animate-sparkle-star-delayed text-xs">✦</div>
+                            </div>
+                          )}
+                          {/* 緊急マーク */}
+                          {cardStyle.isEmergency && (
+                            <div className="absolute inset-0 pointer-events-none flex items-center justify-center bg-red-500/20">
+                              <span className="text-3xl animate-pulse">🚨</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* クルー: 進行中タブ */}
+        {activeTab === 'in_progress' && userRole !== 'host' && (
+          <div className="flex flex-col h-full pb-24">
+            <div className="p-4 pb-2">
+              <h2 className="font-bold text-lg text-gray-800">進行中の案件</h2>
+              <p className="text-xs text-gray-500 mt-1">
+                {inProgressTasks.length}件の案件を進行中
+              </p>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-4 space-y-3">
+              {inProgressTasks.length === 0 ? (
+                <div className="text-center py-16 text-gray-400">
+                  <div className="flex justify-center mb-4">
+                    <StatusIcon type="clipboard" className="w-16 h-16 text-gray-300" />
+                  </div>
+                  <p className="font-medium text-gray-600">進行中の案件はありません</p>
+                  <p className="text-sm text-gray-400 mt-1">案件に応募すると、ここに表示されます</p>
+                </div>
+              ) : (
+                inProgressTasks.map((task) => {
+                  const statusLabel =
+                    task.status === 'matched' ? '清掃開始待ち' :
+                    task.status === 'in_progress' ? '作業中' :
+                    task.status === 'reviewing' ? 'レビュー待ち' : task.status;
+
+                  const statusColor =
+                    task.status === 'matched' ? 'bg-blue-50 text-blue-700 border-blue-200' :
+                    task.status === 'in_progress' ? 'bg-green-50 text-green-700 border-green-200' :
+                    'bg-yellow-50 text-yellow-700 border-yellow-200';
+
+                  const statusIcon =
+                    task.status === 'matched' ? 'clock' :
+                    task.status === 'in_progress' ? 'sparkle' :
+                    'hourglass';
+
+                  return (
+                    <button
+                      key={task.id}
+                      onClick={() => handleTaskClick(task)}
+                      className="w-full p-4 rounded-2xl text-left bg-white border border-gray-200 shadow-sm transition-all hover:shadow-md active:scale-[0.98]"
                     >
                       <div className="flex justify-between items-start mb-2">
-                        <span className={`px-2 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 ${
-                          task.is_emergency ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'
-                        }`}>
-                          <StatusIcon type={task.is_emergency ? 'emergency' : 'sparkle'} className="w-3 h-3" />
-                          {task.is_emergency ? '緊急' : '通常'}
+                        <span className={`px-2 py-0.5 rounded-full text-xs font-medium border ${statusColor} flex items-center gap-1`}>
+                          <StatusIcon type={statusIcon} className="w-3 h-3" />
+                          {statusLabel}
                         </span>
                         <span className="font-bold text-gray-800 text-lg">
                           ¥{task.pricing.amount.toLocaleString()}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between mb-2">
-                        <PriceRatingBadge level={rating as PriceRatingLevel} size="sm" />
-                        {task.marketAverage && (
-                          <span className="text-xs text-gray-400">相場 ¥{task.marketAverage.toLocaleString()}</span>
-                        )}
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <p className="text-sm text-gray-600">{task.checkoutTime} チェックアウト</p>
-                        {distance !== null && (
-                          <span className="text-xs text-gray-500 flex items-center gap-1">
-                            <StatusIcon type="location" className="w-3 h-3" />
-                            {distance < 1 ? `${Math.round(distance * 1000)}m` : `${distance.toFixed(1)}km`}
-                          </span>
-                        )}
-                      </div>
-                      {task.notes && <p className="text-xs text-gray-400 mt-1 truncate">{task.notes}</p>}
+                      <p className="font-medium text-gray-800 mb-1">{task.propertyName || '物件名未設定'}</p>
+                      <p className="text-sm text-gray-600">{task.checkoutTime} チェックアウト</p>
+                      <p className="text-xs text-gray-400 mt-1">{task.address || '住所未設定'}</p>
                     </button>
                   );
                 })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* クルー: 完了済みタブ */}
+        {activeTab === 'completed' && userRole !== 'host' && (
+          <div className="flex flex-col h-full pb-24">
+            <div className="p-4 pb-2">
+              <h2 className="font-bold text-lg text-gray-800">完了済みの案件</h2>
+              <p className="text-xs text-gray-500 mt-1">
+                {completedTasks.length}件の案件を完了
+              </p>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-4 space-y-3">
+              {completedTasks.length === 0 ? (
+                <div className="text-center py-16 text-gray-400">
+                  <div className="flex justify-center mb-4">
+                    <StatusIcon type="package" className="w-16 h-16 text-gray-300" />
+                  </div>
+                  <p className="font-medium text-gray-600">完了した案件はありません</p>
+                  <p className="text-sm text-gray-400 mt-1">完了した案件がここに表示されます</p>
+                </div>
+              ) : (
+                completedTasks.map((task) => {
+                  const crewPayout = task.payment?.crewPayout || Math.round(task.pricing.amount * 0.8);
+                  const isPaid = task.payment?.capturedAt != null;
+
+                  return (
+                    <button
+                      key={task.id}
+                      onClick={() => handleTaskClick(task)}
+                      className="w-full p-4 rounded-2xl text-left shadow-sm hover:shadow-md bg-white border border-gray-100 transition-all active:scale-[0.98]"
+                    >
+                      <div className="flex justify-between items-start mb-2">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-gray-50 text-gray-700 border border-gray-200 flex items-center gap-1">
+                            <StatusIcon type="check" className="w-3 h-3" />
+                            完了
+                          </span>
+                          {isPaid ? (
+                            <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-green-50 text-green-700 border border-green-200 flex items-center gap-1">
+                              <StatusIcon type="creditCard" className="w-3 h-3" />
+                              入金済み
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-yellow-50 text-yellow-700 border border-yellow-200 flex items-center gap-1">
+                              <StatusIcon type="hourglass" className="w-3 h-3" />
+                              入金処理中
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-right">
+                          <p className="text-xs text-gray-500">受取額</p>
+                          <p className="font-bold text-green-600 text-lg">
+                            ¥{crewPayout.toLocaleString()}
+                          </p>
+                        </div>
+                      </div>
+                      <p className="font-medium text-gray-800 mb-1">{task.propertyName || '物件名未設定'}</p>
+                      <p className="text-sm text-gray-600">
+                        {task.updatedAt
+                          ? new Date((task.updatedAt as any).seconds * 1000).toLocaleDateString('ja-JP', { month: 'short', day: 'numeric' })
+                          : '日付不明'}
+                      </p>
+                      <p className="text-xs text-gray-400 mt-1">{task.address || '住所未設定'}</p>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ホスト: 進行中タブ (現在進行中の清掃タスク) */}
+        {activeTab === 'active' && userRole === 'host' && (
+          <div className="h-full w-full overflow-y-auto p-4 pb-24">
+            <div className="space-y-4">
+              <h2 className="text-lg font-bold text-gray-800">進行中のタスク</h2>
+              {publishedTasks.filter(t => ['matched', 'in_progress', 'reviewing'].includes(t.status)).length === 0 ? (
+                <div className="text-center py-12">
+                  <svg className="w-16 h-16 mx-auto text-gray-300 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                    <path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/>
+                  </svg>
+                  <p className="text-gray-500">進行中のタスクはありません</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {publishedTasks
+                    .filter(t => ['matched', 'in_progress', 'reviewing'].includes(t.status))
+                    .map(task => {
+                      const property = properties.find(p => p.id === task.propertyId);
+                      return (
+                        <button
+                          key={task.id}
+                          onClick={() => handleTaskClick(task)}
+                          className="w-full bg-white rounded-xl p-4 shadow-sm hover:shadow-md transition-shadow text-left"
+                        >
+                          <div className="flex items-start justify-between">
+                            <div className="flex-1">
+                              <div className="flex items-center gap-2 mb-1">
+                                <h3 className="font-bold text-gray-800">
+                                  {property?.name || task.propertyName || '物件'}
+                                </h3>
+                                <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                                  task.status === 'matched' ? 'bg-green-100 text-green-700' :
+                                  task.status === 'in_progress' ? 'bg-yellow-100 text-yellow-700' :
+                                  'bg-purple-100 text-purple-700'
+                                }`}>
+                                  {task.status === 'matched' ? 'マッチング済' :
+                                   task.status === 'in_progress' ? '清掃中' : 'レビュー待ち'}
+                                </span>
+                              </div>
+                              <p className="text-sm text-gray-600">
+                                {task.scheduledDate?.seconds
+                                  ? new Date(task.scheduledDate.seconds * 1000).toLocaleDateString('ja-JP', {
+                                      month: 'numeric',
+                                      day: 'numeric',
+                                      weekday: 'short',
+                                    })
+                                  : ''} {task.checkoutTime}
+                              </p>
+                            </div>
+                            <div className="text-right">
+                              <p className="text-lg font-bold text-emerald-600">
+                                ¥{task.pricing.amount.toLocaleString()}
+                              </p>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                </div>
               )}
             </div>
           </div>
@@ -2440,10 +3197,21 @@ export function UnifiedApp() {
           </div>
         )}
 
+        {/* チャットタブ */}
+        {activeTab === 'chat' && profile && (
+          <div className="h-full pb-20">
+            <ChatInbox
+              userId={profile.userId}
+              userRole={userRole || 'crew'}
+            />
+          </div>
+        )}
+
         {activeTab === 'mypage' && (
-          <div className="p-4 space-y-4 pb-24">
+          <div className="p-4 space-y-4 pb-24 overflow-y-auto h-full">
             {isUserLoggedIn && profile ? (
               <>
+                {/* プロフィールカード */}
                 <div className="bg-white rounded-xl p-6 shadow-sm text-center">
                   {profile.pictureUrl && (
                     <img src={profile.pictureUrl} alt="" className="w-20 h-20 rounded-full mx-auto mb-4" />
@@ -2454,20 +3222,181 @@ export function UnifiedApp() {
                   </p>
                 </div>
 
+                {/* ホスト用: 統計情報 */}
+                {userRole === 'host' && (
+                  <div className="bg-white rounded-xl p-4 shadow-sm">
+                    <h3 className="font-medium text-gray-800 mb-3">統計</h3>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div className="text-center p-3 bg-emerald-50 rounded-lg">
+                        <p className="text-2xl font-bold text-emerald-600">{properties.length}</p>
+                        <p className="text-xs text-gray-500">物件数</p>
+                      </div>
+                      <div className="text-center p-3 bg-blue-50 rounded-lg">
+                        <p className="text-2xl font-bold text-blue-600">
+                          {allTasks.filter(t => t.status === 'completed').length}
+                        </p>
+                        <p className="text-xs text-gray-500">完了タスク</p>
+                      </div>
+                      <div className="text-center p-3 bg-orange-50 rounded-lg">
+                        <p className="text-2xl font-bold text-orange-600">
+                          {allTasks.filter(t => ['open', 'matched', 'in_progress'].includes(t.status)).length}
+                        </p>
+                        <p className="text-xs text-gray-500">進行中</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* クルー用: 実績情報 */}
+                {userRole === 'crew' && (
+                  <div className="bg-white rounded-xl p-4 shadow-sm">
+                    <h3 className="font-medium text-gray-800 mb-3">実績</h3>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="text-center p-3 bg-emerald-50 rounded-lg">
+                        <p className="text-2xl font-bold text-emerald-600">{completedTasks.length}</p>
+                        <p className="text-xs text-gray-500">完了タスク</p>
+                      </div>
+                      <div className="text-center p-3 bg-yellow-50 rounded-lg">
+                        <p className="text-2xl font-bold text-yellow-600">⭐ 4.8</p>
+                        <p className="text-xs text-gray-500">評価</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 設定 */}
                 <div className="bg-white rounded-xl p-4 shadow-sm">
                   <h3 className="font-medium text-gray-800 mb-3">設定</h3>
-                  <div className="space-y-2">
-                    <button className="w-full p-3 text-left text-gray-700 hover:bg-gray-50 rounded-lg flex justify-between">
-                      <span>通知設定</span>
+                  <div className="space-y-1">
+                    <button className="w-full p-3 text-left text-gray-700 hover:bg-gray-50 rounded-lg flex items-center justify-between">
+                      <div className="flex items-center gap-3">
+                        <div className="w-8 h-8 bg-blue-100 rounded-lg flex items-center justify-center">
+                          <svg className="w-4 h-4 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
+                          </svg>
+                        </div>
+                        <span>通知設定</span>
+                      </div>
                       <span className="text-gray-400">→</span>
                     </button>
-                    <button className="w-full p-3 text-left text-gray-700 hover:bg-gray-50 rounded-lg flex justify-between">
-                      <span>報酬受取設定</span>
+
+                    {/* マピカとは */}
+                    <button
+                      onClick={() => setShowAboutModal(true)}
+                      className="w-full p-3 text-left text-gray-700 hover:bg-gray-50 rounded-lg flex items-center justify-between"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ backgroundColor: `${BRAND_GREEN}20` }}>
+                          <span className="text-lg">🗺️</span>
+                        </div>
+                        <span>マピカ（Mapika）とは</span>
+                      </div>
                       <span className="text-gray-400">→</span>
                     </button>
+
+                    {/* プライバシーポリシー */}
+                    <button
+                      onClick={() => setShowPrivacyModal(true)}
+                      className="w-full p-3 text-left text-gray-700 hover:bg-gray-50 rounded-lg flex items-center justify-between"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-8 h-8 rounded-lg flex items-center justify-center bg-gray-100">
+                          <svg className="w-4 h-4 text-gray-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+                          </svg>
+                        </div>
+                        <span>プライバシーポリシー</span>
+                      </div>
+                      <span className="text-gray-400">→</span>
+                    </button>
+
+                    {/* クルー用: 報酬受取設定 (Stripe Connect) */}
+                    {userRole === 'crew' && (
+                      <button
+                        onClick={async () => {
+                          if (stripeAccountId) {
+                            alert('Stripe設定は完了しています。');
+                          } else {
+                            if (!profile?.userId) return;
+                            try {
+                              const { createStripeAccount, createStripeAccountLink } = await import('@/lib/functions');
+                              const accountResult = await createStripeAccount(
+                                profile.userId,
+                                `user_${profile.userId}@mapika.jp`
+                              );
+                              const linkResult = await createStripeAccountLink(
+                                accountResult.accountId,
+                                `${window.location.origin}/?onboarding=complete`,
+                                `${window.location.origin}/?onboarding=refresh`
+                              );
+                              window.location.href = linkResult.url;
+                            } catch (error) {
+                              console.error('Stripe setup error:', error);
+                              alert('Stripe設定の開始に失敗しました。');
+                            }
+                          }
+                        }}
+                        className="w-full p-3 text-left text-gray-700 hover:bg-gray-50 rounded-lg flex items-center justify-between"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="w-8 h-8 bg-emerald-100 rounded-lg flex items-center justify-center">
+                            <svg className="w-4 h-4 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                              <path d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/>
+                            </svg>
+                          </div>
+                          <div>
+                            <span>報酬受取設定</span>
+                            {stripeAccountId ? (
+                              <p className="text-xs text-emerald-600">✓ 設定済み</p>
+                            ) : (
+                              <p className="text-xs text-orange-600">未設定</p>
+                            )}
+                          </div>
+                        </div>
+                        <span className="text-gray-400">→</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
+                {/* クルー用: クレジット残高 */}
+                {userRole === 'crew' && profile?.userId && (
+                  <CreditBalanceCard userId={profile.userId} />
+                )}
+
+                {/* クルー用: 友達紹介QRコード */}
+                {userRole === 'crew' && profile?.userId && (
+                  <ReferralQRSection
+                    crewId={profile.userId}
+                    displayName={profile.displayName}
+                  />
+                )}
+
+                {/* 役割切り替え（ホストのみ） */}
+                {userRole === 'host' && (
+                  <div className="bg-white rounded-xl p-4 shadow-sm">
+                    <h3 className="font-medium text-gray-800 mb-3">役割を切り替え</h3>
+                    <div className="flex gap-2">
+                      <button
+                        className="flex-1 py-3 rounded-lg font-medium bg-emerald-500 text-white"
+                      >
+                        ホスト
+                      </button>
+                      <button
+                        onClick={() => {
+                          setUserRole('crew');
+                          localStorage.setItem('mapika_user_role', 'crew');
+                          setActiveTab('map');
+                        }}
+                        className="flex-1 py-3 rounded-lg font-medium bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors"
+                      >
+                        クルー
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* ログアウト */}
                 <button
                   onClick={handleLogout}
                   className="w-full p-4 bg-red-50 text-red-600 rounded-xl font-medium"
@@ -2513,90 +3442,182 @@ export function UnifiedApp() {
           }}
         >
           {userRole === 'host' ? (
-            /* ホスト用ナビ（4タブ: マップ、管理物件、物件登録、マイページ） */
+            /* ホスト用ナビ（5タブ: カレンダー、スケジュール、マップ、物件、マイページ） */
             <>
               <button
+                onClick={() => setActiveTab('calendar')}
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                  activeTab === 'calendar' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'calendar' ? BRAND_GREEN : '#6B7280' }}
+              >
+                <StatusIcon type="calendar" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">カレンダー</span>
+              </button>
+              <button
+                onClick={() => setActiveTab('schedule')}
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                  activeTab === 'schedule' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'schedule' ? BRAND_GREEN : '#6B7280' }}
+              >
+                <StatusIcon type="list" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">スケジュール</span>
+              </button>
+              <button
                 onClick={() => setActiveTab('map')}
-                className={`flex flex-col items-center py-2 px-4 rounded-full transition-all ${
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
                   activeTab === 'map' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'map' ? BRAND_GREEN : '#6B7280' }}
               >
-                <StatusIcon type="map" className="w-6 h-6" />
-                <span className="text-[10px] mt-0.5 font-medium">マップ</span>
+                <StatusIcon type="map" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">マップ</span>
               </button>
               <button
-                onClick={() => setActiveTab('list')}
-                className={`flex flex-col items-center py-2 px-4 rounded-full transition-all ${
-                  activeTab === 'list' ? 'bg-white shadow-sm' : ''
+                onClick={() => setActiveTab('properties')}
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                  activeTab === 'properties' ? 'bg-white shadow-sm' : ''
                 }`}
-                style={{ color: activeTab === 'list' ? BRAND_GREEN : '#6B7280' }}
+                style={{ color: activeTab === 'properties' ? BRAND_GREEN : '#6B7280' }}
               >
-                <StatusIcon type="building" className="w-6 h-6" />
-                <span className="text-[10px] mt-0.5 font-medium">管理物件</span>
+                <StatusIcon type="building" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">物件</span>
               </button>
               <button
-                onClick={() => setActiveTab('register')}
-                className={`flex flex-col items-center py-2 px-4 rounded-full transition-all ${
-                  activeTab === 'register' ? 'bg-white shadow-sm' : ''
+                onClick={() => setActiveTab('chat')}
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all relative ${
+                  activeTab === 'chat' ? 'bg-white shadow-sm' : ''
                 }`}
-                style={{ color: activeTab === 'register' ? BRAND_GREEN : '#6B7280' }}
+                style={{ color: activeTab === 'chat' ? BRAND_GREEN : '#6B7280' }}
               >
-                <StatusIcon type="plus" className="w-6 h-6" />
-                <span className="text-[10px] mt-0.5 font-medium">物件登録</span>
+                <StatusIcon type="chat" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">チャット</span>
               </button>
               <button
                 onClick={() => setActiveTab('mypage')}
-                className={`flex flex-col items-center py-2 px-4 rounded-full transition-all ${
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
                   activeTab === 'mypage' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'mypage' ? BRAND_GREEN : '#6B7280' }}
               >
-                <StatusIcon type="user" className="w-6 h-6" />
-                <span className="text-[10px] mt-0.5 font-medium">マイページ</span>
+                <StatusIcon type="user" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">マイページ</span>
               </button>
             </>
           ) : (
-            /* クルー用ナビ */
+            /* クルー用ナビ（6タブ） */
             <>
               <button
                 onClick={() => setActiveTab('map')}
-                className={`flex flex-col items-center py-2 px-6 rounded-full transition-all ${
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
                   activeTab === 'map' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'map' ? BRAND_GREEN : '#6B7280' }}
               >
-                <StatusIcon type="map" className="w-6 h-6" />
-                <span className="text-[10px] mt-0.5 font-medium">マップ</span>
+                <StatusIcon type="map" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">マップ</span>
               </button>
               <button
                 onClick={() => setActiveTab('list')}
-                className={`flex flex-col items-center py-2 px-6 rounded-full transition-all ${
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
                   activeTab === 'list' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'list' ? BRAND_GREEN : '#6B7280' }}
               >
-                <StatusIcon type="list" className="w-6 h-6" />
-                <span className="text-[10px] mt-0.5 font-medium">案件</span>
+                <StatusIcon type="list" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">案件</span>
+              </button>
+              <button
+                onClick={() => setActiveTab('in_progress')}
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                  activeTab === 'in_progress' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'in_progress' ? BRAND_GREEN : '#6B7280' }}
+              >
+                <StatusIcon type="sparkle" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">進行中</span>
+              </button>
+              <button
+                onClick={() => setActiveTab('completed')}
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                  activeTab === 'completed' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'completed' ? BRAND_GREEN : '#6B7280' }}
+              >
+                <StatusIcon type="check" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">完了済み</span>
+              </button>
+              <button
+                onClick={() => setActiveTab('chat')}
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all relative ${
+                  activeTab === 'chat' ? 'bg-white shadow-sm' : ''
+                }`}
+                style={{ color: activeTab === 'chat' ? BRAND_GREEN : '#6B7280' }}
+              >
+                <StatusIcon type="chat" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">チャット</span>
               </button>
               <button
                 onClick={() => setActiveTab('mypage')}
-                className={`flex flex-col items-center py-2 px-6 rounded-full transition-all ${
+                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
                   activeTab === 'mypage' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'mypage' ? BRAND_GREEN : '#6B7280' }}
               >
-                <StatusIcon type="user" className="w-6 h-6" />
-                <span className="text-[10px] mt-0.5 font-medium">マイページ</span>
+                <StatusIcon type="user" className="w-5 h-5" />
+                <span className="text-[9px] mt-0.5 font-medium">マイページ</span>
               </button>
             </>
           )}
         </div>
       </nav>
 
+      {/* Day Detail Modal (Calendar) */}
+      <DayDetailModal
+        isOpen={isDayDetailOpen}
+        date={selectedDate}
+        events={selectedDateEvents}
+        onClose={() => setIsDayDetailOpen(false)}
+        onTaskClick={(task) => {
+          setIsDayDetailOpen(false);
+          handleTaskClick(task);
+        }}
+        onPublishTask={async (task) => {
+          if (confirm('この清掃タスクの募集を開始しますか？')) {
+            try {
+              const { updateDoc, doc } = await import('firebase/firestore');
+              await updateDoc(doc(db, 'tasks', task.id), {
+                status: 'open',
+                updatedAt: new Date(),
+              });
+              alert('募集を開始しました');
+              setIsDayDetailOpen(false);
+            } catch (error) {
+              console.error('Failed to publish task:', error);
+              alert('募集開始に失敗しました');
+            }
+          }
+        }}
+      />
+
       {/* Task Detail Drawer */}
       <TaskDetailDrawer
         task={selectedTask}
+        property={
+          selectedTask
+            ? properties.find(p => p.id === selectedTask.propertyId)
+              ? {
+                  name: properties.find(p => p.id === selectedTask.propertyId)!.name,
+                  photos: properties.find(p => p.id === selectedTask.propertyId)!.photos?.map(url => ({
+                    url,
+                    uploadedAt: new Date().toISOString()
+                  })),
+                  rooms: properties.find(p => p.id === selectedTask.propertyId)!.rooms,
+                }
+              : null
+            : null
+        }
         isOpen={isDrawerOpen}
         onClose={handleCloseDrawer}
         onApply={handleApply}
@@ -2604,6 +3625,22 @@ export function UnifiedApp() {
         userRole={userRole || 'crew'}
         stripeAccountId={stripeAccountId}
         onStartWork={handleStartWork}
+        onLocationClick={
+          selectedTask
+            ? () => {
+                setIsDrawerOpen(false);
+                setActiveTab('map');
+                // Center map on property
+                if (selectedTask.geo) {
+                  // Map will automatically center based on task location
+                }
+              }
+            : undefined
+        }
+        // Phase 5: Photo reports and AI analysis
+        cleaningPhotos={cleaningPhotos}
+        aiAnalysis={aiAnalysis}
+        issueReports={issueReports}
       />
 
       {/* Task Workflow */}
@@ -2614,6 +3651,26 @@ export function UnifiedApp() {
           propertyName={`物件 ${workflowTask.propertyId}`}
           onClose={() => setWorkflowTask(null)}
           onComplete={handleCleaningComplete}
+        />
+      )}
+
+      {/* Review Modal (Crew → Host) */}
+      {reviewModalTask && reviewModalHostId && profile && (
+        <ReviewModal
+          isOpen={true}
+          onClose={() => {
+            setReviewModalTask(null);
+            setReviewModalHostId(null);
+          }}
+          taskId={reviewModalTask.id}
+          revieweeId={reviewModalHostId}
+          revieweeName="オーナー"
+          reviewerId={profile.userId}
+          reviewType="crew_to_host"
+          onSubmitted={() => {
+            setReviewModalTask(null);
+            setReviewModalHostId(null);
+          }}
         />
       )}
 
@@ -2745,6 +3802,84 @@ export function UnifiedApp() {
                   </div>
                 </div>
 
+                {/* iCal連携設定 */}
+                <div className="bg-blue-50 rounded-xl p-4 border border-blue-200">
+                  <div className="flex items-center gap-2 mb-3">
+                    <svg className="w-5 h-5 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/>
+                    </svg>
+                    <p className="text-sm font-bold text-blue-800">iCal連携</p>
+                  </div>
+
+                  {/* iCal URLがある場合 */}
+                  {(selectedProperty as any).icalUrl ? (
+                    <div className="space-y-3">
+                      <div className="text-xs text-blue-700 bg-blue-100 rounded-lg p-2 break-all">
+                        {(selectedProperty as any).icalUrl}
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs text-blue-600">
+                          最終同期: {(selectedProperty as any).lastSynced || '未同期'}
+                        </p>
+                        <button
+                          onClick={async () => {
+                            try {
+                              const { manualSyncIcal } = await import('@/lib/functions');
+                              const result = await manualSyncIcal(selectedProperty.id);
+                              alert(`同期完了: ${result.syncedCount}件の予約を取得しました`);
+                            } catch (error) {
+                              console.error('iCal sync failed:', error);
+                              alert('同期に失敗しました');
+                            }
+                          }}
+                          className="px-3 py-1.5 bg-blue-600 text-white text-xs font-medium rounded-lg hover:bg-blue-700 transition-colors flex items-center gap-1"
+                        >
+                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                          </svg>
+                          今すぐ同期
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <p className="text-xs text-blue-700">
+                        iCal URLを設定すると、予約情報を自動取得し、清掃タスクを自動生成できます。
+                      </p>
+                      <input
+                        type="text"
+                        placeholder="https://www.airbnb.com/calendar/ical/xxxxx.ics"
+                        className="w-full px-3 py-2 border border-blue-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        onKeyDown={async (e) => {
+                          if (e.key === 'Enter') {
+                            const input = e.target as HTMLInputElement;
+                            const url = input.value.trim();
+                            if (!url) return;
+                            try {
+                              const { setDoc, doc } = await import('firebase/firestore');
+                              await setDoc(doc(db, 'registeredProperties', selectedProperty.id), {
+                                icalUrl: url,
+                                updatedAt: new Date(),
+                              }, { merge: true });
+                              alert('iCal URLを保存しました');
+                              // 同期実行
+                              const { manualSyncIcal } = await import('@/lib/functions');
+                              const result = await manualSyncIcal(selectedProperty.id);
+                              alert(`同期完了: ${result.syncedCount}件の予約を取得しました`);
+                            } catch (error) {
+                              console.error('Failed to save iCal URL:', error);
+                              alert('保存に失敗しました');
+                            }
+                          }
+                        }}
+                      />
+                      <p className="text-[10px] text-blue-500">
+                        Airbnb / Booking.com などのiCal URLを入力してEnterキーで保存
+                      </p>
+                    </div>
+                  )}
+                </div>
+
                 {/* 説明 */}
                 {selectedProperty.description && (
                   <div>
@@ -2869,21 +4004,125 @@ export function UnifiedApp() {
                 {selectedProperty.status !== 'recruiting_crew' &&
                  selectedProperty.status !== 'cleaning_in_progress' &&
                  selectedProperty.status !== 'guest_staying' && (
-                  selectedProperty.status === 'cleaning_waiting' ? (
+                  selectedProperty.status === 'cleaning_waiting' ? (() => {
+                    // 清掃料金と緊急モード判定
+                    const baseCleaningFee = selectedProperty.cleaningFee || 5000;
+                    const marketAvg = Math.round(baseCleaningFee * 0.85);
+                    const emergencyThreshold = Math.ceil(marketAvg * 1.5);
+                    const actualFee = customCleaningFee ?? baseCleaningFee;
+                    const isEmergencyPrice = actualFee >= emergencyThreshold;
+
+                    // チェックインまでの時間を計算（nextCheckinから）
+                    const parseCheckinTime = () => {
+                      const checkin = selectedProperty.nextCheckin;
+                      if (!checkin) return null;
+                      const [hours, minutes] = checkin.split(':').map(Number);
+                      if (isNaN(hours) || isNaN(minutes)) return null;
+                      const now = new Date();
+                      const checkinDate = new Date();
+                      checkinDate.setHours(hours, minutes, 0, 0);
+                      // もし過去の時刻なら明日と仮定
+                      if (checkinDate < now) checkinDate.setDate(checkinDate.getDate() + 1);
+                      return checkinDate;
+                    };
+                    const checkinTime = parseCheckinTime();
+                    const hoursUntilCheckin = checkinTime
+                      ? Math.max(0, (checkinTime.getTime() - Date.now()) / (1000 * 60 * 60))
+                      : null;
+                    const isUrgentTiming = hoursUntilCheckin !== null && hoursUntilCheckin <= 3;
+
+                    return (
                     // 清掃待ちステータス: オレンジカードスタイル
                     <div className="bg-orange-50 rounded-xl p-4 border border-orange-200">
                       <p className="text-sm font-medium text-orange-700 mb-1 flex items-center gap-1"><StatusIcon type="clock" className="w-4 h-4" /> 清掃待ち</p>
                       <p className="text-xs text-orange-600 mb-3">
                         次のチェックイン: {selectedProperty.nextCheckin || '未設定'}
+                        {hoursUntilCheckin !== null && hoursUntilCheckin <= 3 && (
+                          <span className="ml-2 text-red-600 font-bold">（あと{Math.floor(hoursUntilCheckin)}時間{Math.round((hoursUntilCheckin % 1) * 60)}分）</span>
+                        )}
                       </p>
+
+                      {/* 緊急モード案内 - チェックイン3時間以内の場合 */}
+                      {isUrgentTiming && (
+                        <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
+                          <div className="flex items-start gap-2">
+                            <span className="text-xl">🚨</span>
+                            <div className="flex-1">
+                              <p className="text-sm font-bold text-red-700">緊急モードが利用可能</p>
+                              <p className="text-xs text-red-600 mt-1">
+                                <span className="font-bold">¥{emergencyThreshold.toLocaleString()}以上</span>で募集すると、
+                                緊急モードが発動し、マップ上で目立つ赤い点滅表示になります。
+                              </p>
+                              <p className="text-xs text-gray-500 mt-1">
+                                （相場 ¥{marketAvg.toLocaleString()} の1.5倍以上）
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* 料金調整 */}
+                          <div className="mt-3 pt-3 border-t border-red-200">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm text-gray-700">募集料金:</span>
+                              <div className="flex-1 relative">
+                                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">¥</span>
+                                <input
+                                  type="number"
+                                  value={actualFee}
+                                  onChange={(e) => setCustomCleaningFee(Number(e.target.value))}
+                                  min={1000}
+                                  step={500}
+                                  className="w-full pl-7 pr-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-red-400"
+                                />
+                              </div>
+                            </div>
+                            <div className="flex gap-2 mt-2">
+                              <button
+                                onClick={() => setCustomCleaningFee(baseCleaningFee)}
+                                className={`flex-1 py-1.5 text-xs rounded-lg border transition-colors ${
+                                  actualFee === baseCleaningFee
+                                    ? 'bg-gray-200 border-gray-300 text-gray-700'
+                                    : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                                }`}
+                              >
+                                通常 ¥{baseCleaningFee.toLocaleString()}
+                              </button>
+                              <button
+                                onClick={() => setCustomCleaningFee(emergencyThreshold)}
+                                className={`flex-1 py-1.5 text-xs rounded-lg border transition-colors ${
+                                  isEmergencyPrice
+                                    ? 'bg-red-500 border-red-500 text-white'
+                                    : 'bg-white border-red-300 text-red-600 hover:bg-red-50'
+                                }`}
+                              >
+                                🚨 緊急 ¥{emergencyThreshold.toLocaleString()}
+                              </button>
+                            </div>
+                            {isEmergencyPrice && (
+                              <p className="text-xs text-red-600 mt-2 font-medium text-center">
+                                ✓ 緊急モードで募集されます
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       <button
                         onClick={async () => {
                           if (!selectedProperty) return;
-                          setIsSearchingCrew(true);
-                          await new Promise(resolve => setTimeout(resolve, 1000));
+                          setIsCheckingStripe(true);
 
-                          const cleaningFee = selectedProperty.cleaningFee || 5000;
-                          const marketAvg = Math.round(cleaningFee * 0.85);
+                          // Stripe設定をチェック
+                          const stripeStatus = await checkHostStripeSetup();
+                          setIsCheckingStripe(false);
+                          if (!stripeStatus.ready) {
+                            setStripeSetupStep(stripeStatus.hasCustomer ? 'payment' : 'customer');
+                            setShowStripeSetupModal(true);
+                            return;
+                          }
+
+                          setIsSearchingCrew(true);
+
+                          const cleaningFee = actualFee;
                           const newTask: TaskForMap = {
                             id: `task-${selectedProperty.id}-${Date.now()}`,
                             propertyId: selectedProperty.id,
@@ -2898,7 +4137,8 @@ export function UnifiedApp() {
                               currency: 'jpy' as const,
                               estimated_hours: Math.ceil((selectedProperty.rooms || 1) * 0.75 + (selectedProperty.bathrooms || 1) * 0.5),
                             },
-                            is_emergency: false,
+                            is_emergency: isUrgentTiming && isEmergencyPrice,
+                            requires_photo_report: false,
                             assignedCrewId: null,
                             matchedAt: null,
                             scheduledDate: { seconds: Date.now() / 1000 + 86400 } as any,
@@ -2916,32 +4156,48 @@ export function UnifiedApp() {
                           await savePublishedTaskToFirestore(newTask);
                           await updatePropertyStatusInFirestore(selectedProperty.id, 'recruiting_crew');
                           setIsSearchingCrew(false);
+                          setCustomCleaningFee(null); // リセット
                           setShowPublishedModal(true);
                         }}
-                        disabled={isSearchingCrew}
-                        className="w-full py-3 text-white rounded-xl font-bold shadow-lg transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
-                        style={{ backgroundColor: BRAND_GREEN }}
+                        disabled={isSearchingCrew || isCheckingStripe}
+                        className={`w-full py-3 text-white rounded-xl font-bold shadow-lg transition-colors disabled:opacity-60 flex items-center justify-center gap-2 ${
+                          isUrgentTiming && isEmergencyPrice ? 'animate-emergency-border-pulse' : ''
+                        }`}
+                        style={{ backgroundColor: isUrgentTiming && isEmergencyPrice ? '#EF4444' : BRAND_GREEN }}
                       >
-                        {isSearchingCrew ? (
+                        {isSearchingCrew || isCheckingStripe ? (
                           <>
                             <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                               <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                               <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                             </svg>
-                            クルーを探しています...
+                            {isCheckingStripe ? '決済設定を確認中...' : 'クルーを探しています...'}
                           </>
+                        ) : isUrgentTiming && isEmergencyPrice ? (
+                          <><span className="text-lg">🚨</span> 緊急募集を開始</>
                         ) : (
                           <><StatusIcon type="search" className="w-5 h-5" /> 清掃クルーを探す</>
                         )}
                       </button>
                     </div>
-                  ) : (
+                    );
+                  })() : (
                     // その他ステータス（空室など）: 青ボタン
                     <button
                       onClick={async () => {
                         if (!selectedProperty) return;
+                        setIsCheckingStripe(true);
+
+                        // Stripe設定をチェック
+                        const stripeStatus = await checkHostStripeSetup();
+                        setIsCheckingStripe(false);
+                        if (!stripeStatus.ready) {
+                          setStripeSetupStep(stripeStatus.hasCustomer ? 'payment' : 'customer');
+                          setShowStripeSetupModal(true);
+                          return;
+                        }
+
                         setIsSearchingCrew(true);
-                        await new Promise(resolve => setTimeout(resolve, 1000));
 
                         const cleaningFee = selectedProperty.cleaningFee || 5000;
                         const marketAvg = Math.round(cleaningFee * 0.85);
@@ -2961,6 +4217,7 @@ export function UnifiedApp() {
                           },
                           is_emergency: false,
                           assignedCrewId: null,
+                          requires_photo_report: false,
                           matchedAt: null,
                           scheduledDate: { seconds: Date.now() / 1000 + 86400 } as any,
                           checkoutTime: '11:00',
@@ -2979,17 +4236,17 @@ export function UnifiedApp() {
                         setIsSearchingCrew(false);
                         setShowPublishedModal(true);
                       }}
-                      disabled={isSearchingCrew}
+                      disabled={isSearchingCrew || isCheckingStripe}
                       className="w-full py-4 text-white rounded-xl font-bold text-lg shadow-lg transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
                       style={{ backgroundColor: BRAND_GREEN }}
                     >
-                      {isSearchingCrew ? (
+                      {isSearchingCrew || isCheckingStripe ? (
                         <>
                           <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                           </svg>
-                          クルーを探しています...
+                          {isCheckingStripe ? '決済設定を確認中...' : 'クルーを探しています...'}
                         </>
                       ) : (
                         <><StatusIcon type="search" className="w-5 h-5" /> クルーを探す</>
@@ -2998,6 +4255,205 @@ export function UnifiedApp() {
                   )
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Property Registration Modal */}
+      {showPropertyRegisterModal && (
+        <div className="fixed inset-0 bg-black/50 z-[9999] flex flex-col">
+          <div className="bg-white flex-1 flex flex-col overflow-hidden mt-12 rounded-t-3xl">
+            {/* Header */}
+            <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between shrink-0">
+              <h2 className="font-bold text-gray-800 text-lg">物件を追加</h2>
+              <button
+                onClick={() => {
+                  setShowPropertyRegisterModal(false);
+                  setFetchedPropertyData(null);
+                  setCleaningEstimate(null);
+                  setAirbnbUrl('');
+                  setFetchError(null);
+                  setDetailedAddress('');
+                }}
+                className="text-gray-400 hover:text-gray-600 text-2xl"
+              >
+                ×
+              </button>
+            </div>
+
+            {/* Content */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-24">
+              {/* Step 1: Airbnb URL入力 */}
+              <div className="bg-gradient-to-r from-emerald-50 to-emerald-100 rounded-xl p-4 border border-emerald-200">
+                <div className="flex items-center gap-2 mb-3">
+                  <span className="w-6 h-6 bg-[#00BF00] text-white rounded-full flex items-center justify-center text-sm font-bold">1</span>
+                  <h3 className="font-bold text-gray-800">Airbnb URLをペースト</h3>
+                </div>
+                <p className="text-xs text-gray-500 mb-3">
+                  Airbnbの物件ページURLを貼り付けると、物件情報と清掃相場を自動取得します
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={airbnbUrl}
+                    onChange={(e) => setAirbnbUrl(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && handleFetchAirbnb()}
+                    placeholder="https://www.airbnb.com/rooms/12345678"
+                    className="flex-1 px-3 py-3 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <button
+                    onClick={handleFetchAirbnb}
+                    disabled={isFetchingAirbnb || !airbnbUrl.trim()}
+                    className="px-4 py-3 bg-[#00BF00] text-white rounded-xl text-sm font-medium disabled:opacity-50 min-w-[80px]"
+                  >
+                    {isFetchingAirbnb ? (
+                      <StatusIcon type="loader" className="w-5 h-5" />
+                    ) : (
+                      '取得'
+                    )}
+                  </button>
+                </div>
+                {fetchError && (
+                  <p className="text-red-500 text-sm mt-2">{fetchError}</p>
+                )}
+              </div>
+
+              {/* Step 2: 取得した物件情報 */}
+              {fetchedPropertyData && (
+                <div className="bg-white rounded-xl overflow-hidden border-2 border-emerald-300 shadow-sm">
+                  {fetchedPropertyData.photoUrl && (
+                    <div className="h-40 bg-gray-200">
+                      <img
+                        src={fetchedPropertyData.photoUrl}
+                        alt={fetchedPropertyData.name}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+
+                  <div className="p-4">
+                    <div className="flex items-center gap-2 mb-3">
+                      <span className="w-6 h-6 bg-[#00BF00] text-white rounded-full flex items-center justify-center text-sm font-bold">2</span>
+                      <h3 className="font-bold text-gray-800">取得した物件情報</h3>
+                      <span className="ml-auto text-xs bg-emerald-100 text-emerald-700 px-2 py-1 rounded-full">取得完了</span>
+                    </div>
+
+                    <div className="mb-2">
+                      <p className="text-lg font-bold text-gray-800">{fetchedPropertyData.name}</p>
+                      <p className="text-sm text-gray-400">{fetchedPropertyData.address}</p>
+                    </div>
+
+                    {/* 詳細住所入力 */}
+                    <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+                      <label className="text-sm font-medium text-amber-700 mb-1 flex items-center gap-1">
+                        <StatusIcon type="location" className="w-4 h-4" /> 詳細住所（必須）
+                      </label>
+                      <input
+                        type="text"
+                        value={detailedAddress}
+                        onChange={(e) => setDetailedAddress(e.target.value)}
+                        placeholder="例: 沖縄県国頭郡恩納村名嘉真1234-5"
+                        className="w-full px-3 py-2 border border-amber-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white"
+                      />
+                      <p className="text-xs text-amber-600 mt-1">
+                        この住所がマップ上の位置として登録されます
+                      </p>
+                    </div>
+
+                    {/* スペック */}
+                    <div className="grid grid-cols-2 gap-3 mb-4">
+                      <div className="bg-gray-50 rounded-lg p-3">
+                        <p className="text-xs text-gray-400">部屋数</p>
+                        <p className="font-bold text-gray-800">{fetchedPropertyData.rooms}部屋</p>
+                      </div>
+                      <div className="bg-gray-50 rounded-lg p-3">
+                        <p className="text-xs text-gray-400">バスルーム</p>
+                        <p className="font-bold text-gray-800">{fetchedPropertyData.bathrooms}室</p>
+                      </div>
+                      <div className="bg-gray-50 rounded-lg p-3">
+                        <p className="text-xs text-gray-400">最大人数</p>
+                        <p className="font-bold text-gray-800">{fetchedPropertyData.maxGuests}名</p>
+                      </div>
+                      <div className="bg-gray-50 rounded-lg p-3">
+                        <p className="text-xs text-gray-400">広さ</p>
+                        <p className="font-bold text-gray-800">{fetchedPropertyData.sqm}㎡</p>
+                      </div>
+                    </div>
+
+                    {/* 設備 */}
+                    <div className="mb-4">
+                      <p className="text-xs text-gray-400 mb-2">主な設備</p>
+                      <div className="flex flex-wrap gap-1">
+                        {fetchedPropertyData.amenities.map((amenity, i) => (
+                          <span key={i} className="px-2 py-1 bg-gray-100 text-gray-600 rounded-full text-xs">
+                            {amenity}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Step 3: 清掃相場 */}
+              {cleaningEstimate && (
+                <div className="bg-gradient-to-r from-emerald-50 to-emerald-100 rounded-xl p-4 border border-emerald-200">
+                  <div className="flex items-center gap-2 mb-3">
+                    <span className="w-6 h-6 bg-emerald-500 text-white rounded-full flex items-center justify-center text-sm font-bold">3</span>
+                    <h3 className="font-bold text-gray-800">清掃相場価格</h3>
+                    <span className="ml-auto text-xs bg-emerald-100 text-emerald-700 px-2 py-1 rounded-full">AI算出</span>
+                  </div>
+
+                  <div className="bg-white rounded-xl p-4 mb-3">
+                    <div className="text-center">
+                      <p className="text-sm text-gray-500 mb-1">推奨清掃料金</p>
+                      <p className="text-3xl font-bold text-emerald-600">
+                        ¥{cleaningEstimate.recommended.toLocaleString()}
+                      </p>
+                      <p className="text-xs text-gray-400 mt-1">
+                        相場範囲: ¥{cleaningEstimate.min.toLocaleString()} 〜 ¥{cleaningEstimate.max.toLocaleString()}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 登録ボタン */}
+              {fetchedPropertyData && cleaningEstimate && (
+                <div className="space-y-3">
+                  {!detailedAddress.trim() && (
+                    <p className="text-center text-sm text-amber-600 flex items-center justify-center gap-1">
+                      <StatusIcon type="alert" className="w-4 h-4" /> 詳細住所を入力してください
+                    </p>
+                  )}
+                  <div className="flex gap-3">
+                    <button
+                      onClick={() => {
+                        setFetchedPropertyData(null);
+                        setCleaningEstimate(null);
+                        setAirbnbUrl('');
+                        setFetchError(null);
+                        setDetailedAddress('');
+                      }}
+                      disabled={isGeocodingAddress}
+                      className="flex-1 py-4 bg-gray-200 text-gray-700 rounded-xl font-bold text-lg hover:bg-gray-300 transition-colors disabled:opacity-50"
+                    >
+                      リセット
+                    </button>
+                    <button
+                      onClick={async () => {
+                        await handleRegisterProperty();
+                        setShowPropertyRegisterModal(false);
+                      }}
+                      disabled={!detailedAddress.trim() || isGeocodingAddress}
+                      className="flex-1 py-4 bg-[#00BF00] text-white rounded-xl font-bold text-lg shadow-lg hover:bg-[#00A000] transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:shadow-none"
+                    >
+                      {isGeocodingAddress ? '登録中...' : '登録する'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -3025,6 +4481,332 @@ export function UnifiedApp() {
               >
                 OK
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* About Mapika Modal */}
+      {showAboutModal && (
+        <div className="fixed inset-0 bg-black/50 z-[10000] flex items-center justify-center px-4" onClick={() => setShowAboutModal(false)}>
+          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[85vh] overflow-hidden shadow-xl" onClick={e => e.stopPropagation()}>
+            {/* Header */}
+            <div className="sticky top-0 bg-white border-b px-4 py-3 flex items-center justify-between z-10">
+              <h2 className="font-bold text-lg text-gray-800">マピカ（Mapika）とは</h2>
+              <button
+                onClick={() => setShowAboutModal(false)}
+                className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100"
+              >
+                <svg className="w-5 h-5 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+            {/* Content */}
+            <div className="overflow-y-auto p-4 space-y-6" style={{ maxHeight: 'calc(85vh - 60px)' }}>
+              {/* Hero Section */}
+              <div className="text-center py-4">
+                <div className="w-20 h-20 mx-auto mb-4 rounded-2xl flex items-center justify-center" style={{ backgroundColor: `${BRAND_GREEN}15` }}>
+                  <span className="text-4xl">🗺️</span>
+                </div>
+                <h3 className="text-xl font-bold text-gray-800 mb-2">マピカ</h3>
+                <p className="text-sm text-gray-500">民泊清掃マッチングプラットフォーム</p>
+                <p className="text-xs text-gray-400 mt-1">マップがピカッと光る ✨</p>
+              </div>
+
+              {/* キャッチコピー */}
+              <div className="bg-gradient-to-r from-emerald-50 to-blue-50 rounded-xl p-4 text-center">
+                <p className="text-lg font-bold text-gray-700">
+                  「民泊清掃の"めんどくさい"をゼロに」
+                </p>
+              </div>
+
+              {/* オーナー向け機能 */}
+              <div>
+                <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
+                  <span className="w-8 h-8 rounded-lg bg-emerald-100 flex items-center justify-center">🏠</span>
+                  オーナー向け機能
+                </h4>
+                <div className="space-y-2 text-sm text-gray-600">
+                  <div className="flex items-start gap-2">
+                    <span className="text-emerald-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">iCal連携</span>: Airbnb・Booking.comと自動同期</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-emerald-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">完全自動化</span>: 予約検出→タスク作成→募集まで全自動</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-emerald-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">AI料金提案</span>: 物件情報から適正価格を自動算出</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-emerald-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">品質管理</span>: AIによる清掃写真の自動評価</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-emerald-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">チャット</span>: クルーとリアルタイムでやり取り</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-red-500 mt-0.5">🚨</span>
+                    <div><span className="font-medium">緊急募集</span>: 直前でも目立つ表示で即マッチング</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* クルー向け機能 */}
+              <div>
+                <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
+                  <span className="w-8 h-8 rounded-lg bg-blue-100 flex items-center justify-center">🧹</span>
+                  クルー向け機能
+                </h4>
+                <div className="space-y-2 text-sm text-gray-600">
+                  <div className="flex items-start gap-2">
+                    <span className="text-blue-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">マップ検索</span>: 現在地周辺の案件を地図で表示</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-blue-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">報酬ランク表示</span>: お宝🟡・好条件🔵・標準🟢で一目瞭然</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-blue-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">即日振込</span>: Stripe連携で清掃完了後に自動入金</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-blue-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">エスクロー決済</span>: 報酬は事前確保で未払いリスクゼロ</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-blue-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">10分キャンセル猶予</span>: マッチング後10分以内なら影響なし</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-blue-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">紹介ボーナス</span>: 友達紹介で¥2,000クレジット獲得</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 安心・安全 */}
+              <div>
+                <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
+                  <span className="w-8 h-8 rounded-lg bg-purple-100 flex items-center justify-center">🔒</span>
+                  安心・安全
+                </h4>
+                <div className="space-y-2 text-sm text-gray-600">
+                  <div className="flex items-start gap-2">
+                    <span className="text-purple-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">本人確認</span>: Stripe Identityによる厳格な認証</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-purple-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">双方向評価</span>: オーナー・クルー相互の評価システム</div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="text-purple-500 mt-0.5">✓</span>
+                    <div><span className="font-medium">リアルタイム通知</span>: ステータス変化を即時プッシュ通知</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 技術 */}
+              <div className="bg-gray-50 rounded-xl p-4">
+                <h4 className="font-medium text-gray-700 mb-2 text-sm">技術スタック</h4>
+                <div className="flex flex-wrap gap-2">
+                  <span className="px-2 py-1 bg-white rounded-full text-xs text-gray-600 border">Firebase</span>
+                  <span className="px-2 py-1 bg-white rounded-full text-xs text-gray-600 border">Stripe Connect</span>
+                  <span className="px-2 py-1 bg-white rounded-full text-xs text-gray-600 border">Google Maps</span>
+                  <span className="px-2 py-1 bg-white rounded-full text-xs text-gray-600 border">Vertex AI</span>
+                  <span className="px-2 py-1 bg-white rounded-full text-xs text-gray-600 border">Gemini 2.5</span>
+                  <span className="px-2 py-1 bg-white rounded-full text-xs text-gray-600 border">LINE LIFF</span>
+                  <span className="px-2 py-1 bg-white rounded-full text-xs text-gray-600 border">PWA</span>
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="text-center text-xs text-gray-400 pt-2 pb-4">
+                <p>© 2024 株式会社LUFIS. All rights reserved.</p>
+                <p className="mt-1">Application developed in Okinawa</p>
+                <button
+                  onClick={() => {
+                    setShowAboutModal(false);
+                    setShowPrivacyModal(true);
+                  }}
+                  className="mt-2 text-emerald-600 hover:underline"
+                >
+                  プライバシーポリシー
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Privacy Policy Modal */}
+      {showPrivacyModal && (
+        <div className="fixed inset-0 bg-black/50 z-[10000] flex items-center justify-center px-4" onClick={() => setShowPrivacyModal(false)}>
+          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] overflow-hidden shadow-xl" onClick={e => e.stopPropagation()}>
+            {/* Header */}
+            <div className="sticky top-0 bg-white border-b px-4 py-3 flex items-center justify-between z-10">
+              <h2 className="font-bold text-lg text-gray-800">プライバシーポリシー</h2>
+              <button
+                onClick={() => setShowPrivacyModal(false)}
+                className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100"
+              >
+                <svg className="w-5 h-5 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+            {/* Content */}
+            <div className="overflow-y-auto p-4 space-y-6 text-sm text-gray-700" style={{ maxHeight: 'calc(90vh - 60px)' }}>
+              {/* 運営者情報 */}
+              <div className="bg-gray-50 rounded-xl p-4">
+                <h3 className="font-bold text-gray-800 mb-2">運営者情報</h3>
+                <div className="space-y-1 text-gray-600">
+                  <p><span className="font-medium">運営会社:</span> 株式会社LUFIS</p>
+                  <p><span className="font-medium">運営責任者:</span> 川崎祥央</p>
+                  <p><span className="font-medium">所在地:</span> 〒803-0279 福岡県北九州市小倉南区徳吉南1-1-22</p>
+                  <p><span className="font-medium">電話番号:</span> 050-6867-2592</p>
+                  <p><span className="font-medium">お問い合わせ:</span> info@lufis.co.jp</p>
+                </div>
+              </div>
+
+              {/* 第1条 */}
+              <div>
+                <h3 className="font-bold text-gray-800 mb-2">第1条（個人情報の定義）</h3>
+                <p className="leading-relaxed">
+                  本プライバシーポリシーにおいて「個人情報」とは、個人情報保護法に定める個人情報を指し、
+                  生存する個人に関する情報であって、氏名、生年月日、住所、電話番号、メールアドレス、
+                  その他の記述等により特定の個人を識別できるもの、及び個人識別符号が含まれるものをいいます。
+                </p>
+              </div>
+
+              {/* 第2条 */}
+              <div>
+                <h3 className="font-bold text-gray-800 mb-2">第2条（収集する情報）</h3>
+                <p className="leading-relaxed mb-2">
+                  当社は、本サービスの提供にあたり、以下の情報を収集します。
+                </p>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li>LINE アカウント情報（表示名、プロフィール画像、ユーザーID）</li>
+                  <li>連絡先情報（メールアドレス、電話番号）</li>
+                  <li>位置情報（清掃物件の所在地、現在地）</li>
+                  <li>決済情報（Stripe を通じた銀行口座情報、クレジットカード情報）</li>
+                  <li>本人確認情報（Stripe Identity を通じた身分証明書情報）</li>
+                  <li>サービス利用履歴（清掃依頼履歴、清掃実績、評価情報）</li>
+                  <li>清掃報告写真および関連データ</li>
+                </ul>
+              </div>
+
+              {/* 第3条 */}
+              <div>
+                <h3 className="font-bold text-gray-800 mb-2">第3条（利用目的）</h3>
+                <p className="leading-relaxed mb-2">
+                  当社は、収集した個人情報を以下の目的で利用します。
+                </p>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li>本サービスの提供・運営・改善</li>
+                  <li>ユーザー認証およびアカウント管理</li>
+                  <li>清掃依頼者とクルー間のマッチング</li>
+                  <li>報酬の支払い処理（Stripe Connect を利用）</li>
+                  <li>本人確認の実施（不正利用防止）</li>
+                  <li>お問い合わせへの対応</li>
+                  <li>サービスに関する重要なお知らせの通知</li>
+                  <li>利用状況の分析およびサービス改善</li>
+                  <li>AI による清掃品質の評価（Google Vertex AI を利用）</li>
+                </ul>
+              </div>
+
+              {/* 第4条 */}
+              <div>
+                <h3 className="font-bold text-gray-800 mb-2">第4条（第三者提供）</h3>
+                <p className="leading-relaxed mb-2">
+                  当社は、以下の場合を除き、ユーザーの同意なく個人情報を第三者に提供しません。
+                </p>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li>法令に基づく場合</li>
+                  <li>人の生命、身体または財産の保護のために必要な場合</li>
+                  <li>サービス提供に必要な業務委託先への提供（Stripe、Google、LINE 等）</li>
+                  <li>清掃依頼者とクルー間で必要な情報の共有</li>
+                </ul>
+              </div>
+
+              {/* 第5条 */}
+              <div>
+                <h3 className="font-bold text-gray-800 mb-2">第5条（外部サービスの利用）</h3>
+                <p className="leading-relaxed mb-2">
+                  本サービスでは、以下の外部サービスを利用しており、
+                  各サービスのプライバシーポリシーが適用されます。
+                </p>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li><span className="font-medium">Stripe:</span> 決済処理・本人確認</li>
+                  <li><span className="font-medium">Google (Firebase, Maps, Vertex AI):</span> データ管理・地図表示・AI分析</li>
+                  <li><span className="font-medium">LINE:</span> ユーザー認証・通知</li>
+                </ul>
+              </div>
+
+              {/* 第6条 */}
+              <div>
+                <h3 className="font-bold text-gray-800 mb-2">第6条（情報の保護）</h3>
+                <p className="leading-relaxed">
+                  当社は、個人情報の漏洩、滅失、毀損を防止するため、適切なセキュリティ対策を講じます。
+                  データは暗号化して保存され、アクセス権限は必要最小限に制限されています。
+                </p>
+              </div>
+
+              {/* 第7条 */}
+              <div>
+                <h3 className="font-bold text-gray-800 mb-2">第7条（情報の開示・訂正・削除）</h3>
+                <p className="leading-relaxed">
+                  ユーザーは、当社が保有する自己の個人情報について、開示、訂正、削除を請求することができます。
+                  請求は下記のお問い合わせ先までご連絡ください。本人確認の上、合理的な期間内に対応いたします。
+                </p>
+              </div>
+
+              {/* 第8条 */}
+              <div>
+                <h3 className="font-bold text-gray-800 mb-2">第8条（Cookie・アクセス解析）</h3>
+                <p className="leading-relaxed">
+                  本サービスでは、サービス改善のためにCookieおよびアクセス解析ツールを使用する場合があります。
+                  これらはユーザーを個人として特定するものではありません。
+                </p>
+              </div>
+
+              {/* 第9条 */}
+              <div>
+                <h3 className="font-bold text-gray-800 mb-2">第9条（ポリシーの変更）</h3>
+                <p className="leading-relaxed">
+                  当社は、法令の改正やサービス内容の変更に伴い、本ポリシーを変更することがあります。
+                  変更後のポリシーは、本サービス上に掲載した時点から効力を生じるものとします。
+                </p>
+              </div>
+
+              {/* 第10条 */}
+              <div>
+                <h3 className="font-bold text-gray-800 mb-2">第10条（お問い合わせ）</h3>
+                <p className="leading-relaxed">
+                  本ポリシーに関するお問い合わせは、下記までご連絡ください。
+                </p>
+                <div className="mt-2 p-3 bg-gray-50 rounded-lg">
+                  <p>株式会社LUFIS</p>
+                  <p>運営責任者: 川崎祥央</p>
+                  <p>〒803-0279 福岡県北九州市小倉南区徳吉南1-1-22</p>
+                  <p>TEL: 050-6867-2592</p>
+                  <p>Email: info@lufis.co.jp</p>
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="text-center text-xs text-gray-400 pt-4 pb-2 border-t">
+                <p>最終更新日: 2024年12月</p>
+                <p className="mt-1">© 2024 株式会社LUFIS. All rights reserved.</p>
+                <p className="mt-1">Application developed in Okinawa</p>
+              </div>
             </div>
           </div>
         </div>
@@ -3122,6 +4904,161 @@ export function UnifiedApp() {
                   </button>
                 ))}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Stripe Setup Modal */}
+      {showStripeSetupModal && (
+        <div className="fixed inset-0 bg-black/50 z-[9999] flex items-center justify-center px-4">
+          <div className="bg-white rounded-2xl w-full max-w-md overflow-hidden shadow-xl">
+            <div className="p-6">
+              {/* ヘッダー */}
+              <div className="flex items-center justify-between mb-6">
+                <h3 className="text-lg font-bold text-gray-800">決済設定</h3>
+                <button
+                  onClick={() => setShowStripeSetupModal(false)}
+                  className="text-gray-400 hover:text-gray-600 text-2xl"
+                >
+                  ×
+                </button>
+              </div>
+
+              {/* 説明 */}
+              <div className="bg-blue-50 rounded-xl p-4 mb-6">
+                <div className="flex gap-3">
+                  <div className="shrink-0">
+                    <svg className="w-6 h-6 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                  </div>
+                  <div>
+                    <p className="text-sm text-blue-800 font-medium">決済登録が必要です</p>
+                    <p className="text-xs text-blue-600 mt-1">
+                      クルーの募集を開始するには、決済用のクレジットカードを登録する必要があります。
+                      マッチング時に料金が一時保留され、清掃完了後に確定されます。
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* ステップ表示 */}
+              <div className="space-y-4 mb-6">
+                <div className={`flex items-center gap-3 p-3 rounded-lg ${stripeSetupStep === 'customer' ? 'bg-emerald-50 border border-emerald-200' : 'bg-gray-50'}`}>
+                  <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold ${stripeSetupStep === 'customer' ? 'bg-emerald-500 text-white' : 'bg-gray-300 text-white'}`}>
+                    1
+                  </div>
+                  <div>
+                    <p className={`font-medium ${stripeSetupStep === 'customer' ? 'text-emerald-700' : 'text-gray-500'}`}>アカウント作成</p>
+                    <p className="text-xs text-gray-500">Stripeアカウントを作成します</p>
+                  </div>
+                </div>
+
+                <div className={`flex items-center gap-3 p-3 rounded-lg ${stripeSetupStep === 'payment' ? 'bg-emerald-50 border border-emerald-200' : 'bg-gray-50'}`}>
+                  <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold ${stripeSetupStep === 'payment' ? 'bg-emerald-500 text-white' : 'bg-gray-300 text-white'}`}>
+                    2
+                  </div>
+                  <div>
+                    <p className={`font-medium ${stripeSetupStep === 'payment' ? 'text-emerald-700' : 'text-gray-500'}`}>カード登録</p>
+                    <p className="text-xs text-gray-500">クレジットカードを登録します</p>
+                  </div>
+                </div>
+
+                <div className={`flex items-center gap-3 p-3 rounded-lg ${stripeSetupStep === 'complete' ? 'bg-emerald-50 border border-emerald-200' : 'bg-gray-50'}`}>
+                  <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold ${stripeSetupStep === 'complete' ? 'bg-emerald-500 text-white' : 'bg-gray-300 text-white'}`}>
+                    ✓
+                  </div>
+                  <div>
+                    <p className={`font-medium ${stripeSetupStep === 'complete' ? 'text-emerald-700' : 'text-gray-500'}`}>完了</p>
+                    <p className="text-xs text-gray-500">クルーの募集を開始できます</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* アクションボタン */}
+              {stripeSetupStep === 'customer' && (
+                <button
+                  onClick={async () => {
+                    try {
+                      setIsCheckingStripe(true);
+                      const { createHostStripeCustomer } = await import('@/lib/functions');
+                      // profileからemailを取得、なければLIFF IDを使用
+                      const email = profile?.userId ? `${profile.userId}@mapika.jp` : 'host@mapika.jp';
+                      await createHostStripeCustomer(email, profile?.displayName);
+                      setStripeSetupStep('payment');
+                    } catch (e) {
+                      console.error('Failed to create Stripe customer:', e);
+                      alert('アカウント作成に失敗しました');
+                    } finally {
+                      setIsCheckingStripe(false);
+                    }
+                  }}
+                  disabled={isCheckingStripe}
+                  className="w-full py-3 bg-emerald-500 text-white rounded-xl font-bold disabled:opacity-50 flex items-center justify-center gap-2"
+                >
+                  {isCheckingStripe ? (
+                    <>
+                      <svg className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                      </svg>
+                      作成中...
+                    </>
+                  ) : (
+                    'アカウントを作成'
+                  )}
+                </button>
+              )}
+
+              {stripeSetupStep === 'payment' && (
+                <button
+                  onClick={async () => {
+                    try {
+                      setIsCheckingStripe(true);
+                      const { createHostSetupIntent } = await import('@/lib/functions');
+                      const result = await createHostSetupIntent();
+                      setStripeClientSecret(result.clientSecret);
+                      // Stripe Checkout URLにリダイレクト（実際のStripe Elementsの実装が必要）
+                      // 今はシンプルにアラートを表示
+                      alert('Stripe決済設定ページを開きます。カード情報を登録してください。\n\n※ 開発中: Stripe Elementsの統合が必要です');
+                      // 仮に完了とする
+                      setStripeSetupStep('complete');
+                    } catch (e) {
+                      console.error('Failed to create setup intent:', e);
+                      alert('設定に失敗しました');
+                    } finally {
+                      setIsCheckingStripe(false);
+                    }
+                  }}
+                  disabled={isCheckingStripe}
+                  className="w-full py-3 bg-emerald-500 text-white rounded-xl font-bold disabled:opacity-50 flex items-center justify-center gap-2"
+                >
+                  {isCheckingStripe ? (
+                    <>
+                      <svg className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                      </svg>
+                      準備中...
+                    </>
+                  ) : (
+                    'カードを登録'
+                  )}
+                </button>
+              )}
+
+              {stripeSetupStep === 'complete' && (
+                <button
+                  onClick={() => {
+                    setShowStripeSetupModal(false);
+                    setStripeSetupStep('check');
+                  }}
+                  className="w-full py-3 bg-emerald-500 text-white rounded-xl font-bold"
+                >
+                  完了
+                </button>
+              )}
             </div>
           </div>
         </div>

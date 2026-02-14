@@ -1,6 +1,7 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useCallback } from 'react';
 import type { TaskForMap, Reservation, TaskStatus } from '@/types';
 import { Timestamp } from 'firebase/firestore';
+import { applyLatestPriceToTask } from '@/lib/functions';
 
 interface ScheduleViewProps {
   tasks: TaskForMap[];
@@ -239,10 +240,35 @@ export function ScheduleView({
   const [filter, setFilter] = useState<FilterType>('all');
   const [selectedPropertyFilter, setSelectedPropertyFilter] = useState<string | null>(null);
   const [editingTask, setEditingTask] = useState<TaskForMap | null>(null);
+  const [updatingPriceTaskId, setUpdatingPriceTaskId] = useState<string | null>(null);
+  const [priceUpdateResult, setPriceUpdateResult] = useState<{ taskId: string; prev: number; next: number } | null>(null);
 
   const getPropertyName = (propertyId: string) => {
     return properties.find(p => p.id === propertyId)?.name || '物件';
   };
+
+  // 最新相場を適用
+  const handleApplyLatestPrice = useCallback(async (taskId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setUpdatingPriceTaskId(taskId);
+    setPriceUpdateResult(null);
+
+    try {
+      const result = await applyLatestPriceToTask(taskId);
+      setPriceUpdateResult({
+        taskId,
+        prev: result.previousPrice,
+        next: result.newPrice,
+      });
+      // 3秒後に結果表示をクリア
+      setTimeout(() => setPriceUpdateResult(null), 3000);
+    } catch (error) {
+      console.error('Failed to apply latest price:', error);
+      alert('価格の更新に失敗しました');
+    } finally {
+      setUpdatingPriceTaskId(null);
+    }
+  }, []);
 
   // タスクをフィルタリング
   const filteredTasks = useMemo(() => {
@@ -578,6 +604,25 @@ export function ScheduleView({
                                 </span>
                               )}
                             </p>
+
+                            {/* 価格更新結果の表示 */}
+                            {priceUpdateResult?.taskId === task.id && (
+                              <p className="text-xs text-blue-600 mt-1">
+                                ¥{priceUpdateResult.prev.toLocaleString()} → ¥{priceUpdateResult.next.toLocaleString()}
+                              </p>
+                            )}
+
+                            {/* 最新相場に更新ボタン (draft/open のみ) */}
+                            {(task.status === 'draft' || task.status === 'open') && (
+                              <button
+                                onClick={(e) => handleApplyLatestPrice(task.id, e)}
+                                disabled={updatingPriceTaskId === task.id}
+                                className="mt-1 px-2 py-1 text-xs text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded transition-colors disabled:opacity-50"
+                              >
+                                {updatingPriceTaskId === task.id ? '更新中...' : '最新相場に更新'}
+                              </button>
+                            )}
+
                             {task.status === 'draft' && (
                               <div className="mt-2 flex gap-2">
                                 <button

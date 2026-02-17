@@ -5318,3 +5318,76 @@ export const fetchAirbnbOgp = onCall(
     }
   }
 );
+
+// ============================================
+// クレジット残高取得（LINE内ブラウザ対応）
+// ============================================
+export const getUserCreditData = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{ userId: string }>) => {
+    const { userId } = request.data;
+
+    if (!userId) {
+      throw new HttpsError('invalid-argument', 'userId is required');
+    }
+
+    try {
+      // ユーザードキュメントからクレジット残高を取得
+      const userDoc = await db.collection('users').doc(userId).get();
+      const userData = userDoc.data();
+      const creditBalance = userData?.creditBalance?.amount || 0;
+
+      // 取引履歴を取得（最新10件）
+      const transactionsSnapshot = await db.collection('creditTransactions')
+        .where('userId', '==', userId)
+        .orderBy('createdAt', 'desc')
+        .limit(10)
+        .get();
+
+      const transactions = transactionsSnapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data(),
+      }));
+
+      return {
+        creditBalance,
+        transactions,
+      };
+    } catch (error) {
+      console.error('[getUserCreditData] Error:', error);
+      throw new HttpsError('internal', 'Failed to get credit data');
+    }
+  }
+);
+
+// ============================================
+// チャットスレッド取得（LINE内ブラウザ対応）
+// ============================================
+export const getChatThreads = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{ userId: string; userRole: 'host' | 'crew' }>) => {
+    const { userId, userRole } = request.data;
+
+    if (!userId || !userRole) {
+      throw new HttpsError('invalid-argument', 'userId and userRole are required');
+    }
+
+    try {
+      const field = userRole === 'host' ? 'hostId' : 'crewId';
+      const threadsSnapshot = await db.collection('chatThreads')
+        .where(field, '==', userId)
+        .orderBy('lastMessageAt', 'desc')
+        .get();
+
+      const threads = threadsSnapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data(),
+      }));
+
+      return { threads };
+    } catch (error) {
+      console.error('[getChatThreads] Error:', error);
+      throw new HttpsError('internal', 'Failed to get chat threads');
+    }
+  }
+);

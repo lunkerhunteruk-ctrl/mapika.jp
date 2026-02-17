@@ -584,3 +584,57 @@ export async function fetchAirbnbOgp(url: string): Promise<AirbnbOgpResult> {
   const result = await fn({ url });
   return result.data;
 }
+
+// ============================================
+// ユーザーデータ取得（LINE内ブラウザ対応）
+// ============================================
+
+export interface CreditTransactionData {
+  id: string;
+  userId: string;
+  type: string;
+  amount: number;
+  balanceAfter: number;
+  description: string;
+  createdAt: { seconds: number; nanoseconds: number };
+}
+
+export interface UserCreditDataResult {
+  creditBalance: number;
+  transactions: CreditTransactionData[];
+}
+
+export async function getUserCreditData(userId: string): Promise<UserCreditDataResult> {
+  const fn = httpsCallable<{ userId: string }, UserCreditDataResult>(functions, 'getUserCreditData');
+  const result = await fn({ userId });
+  return result.data;
+}
+
+export interface ChatThreadData {
+  id: string;
+  hostId: string;
+  crewId: string;
+  propertyId: string;
+  propertyName: string;
+  taskId: string;
+  taskDate: { seconds: number; nanoseconds: number };
+  taskStatus: string;
+  crewName: string;
+  crewAvatar?: string;
+  hostName?: string;
+  hostAvatar?: string;
+  lastMessage?: string;
+  lastMessageAt?: { seconds: number; nanoseconds: number };
+  unreadCountHost: number;
+  unreadCountCrew: number;
+}
+
+export interface ChatThreadsResult {
+  threads: ChatThreadData[];
+}
+
+export async function getChatThreads(userId: string, userRole: 'host' | 'crew'): Promise<ChatThreadsResult> {
+  const fn = httpsCallable<{ userId: string; userRole: 'host' | 'crew' }, ChatThreadsResult>(functions, 'getChatThreads');
+  const result = await fn({ userId, userRole });
+  return result.data;
+}

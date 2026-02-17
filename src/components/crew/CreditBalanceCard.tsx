@@ -1,7 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { doc, onSnapshot, collection, query, where, orderBy, limit, Timestamp } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
-import type { CreditTransaction } from '@/types/schema';
+import { getUserCreditData, type CreditTransactionData } from '@/lib/functions';
 
 interface CreditBalanceCardProps {
   userId: string;
@@ -9,9 +7,9 @@ interface CreditBalanceCardProps {
 }
 
 // 相対時間表示
-function formatRelativeTime(timestamp: Timestamp): string {
+function formatRelativeTime(timestamp: { seconds: number; nanoseconds: number }): string {
   const now = new Date();
-  const date = timestamp.toDate();
+  const date = new Date(timestamp.seconds * 1000);
   const diffMs = now.getTime() - date.getTime();
   const diffMins = Math.floor(diffMs / (1000 * 60));
   const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
@@ -26,74 +24,48 @@ function formatRelativeTime(timestamp: Timestamp): string {
 
 export function CreditBalanceCard({ userId, showHistory = true }: CreditBalanceCardProps) {
   const [creditBalance, setCreditBalance] = useState(0);
-  const [transactions, setTransactions] = useState<CreditTransaction[]>([]);
+  const [transactions, setTransactions] = useState<CreditTransactionData[]>([]);
   const [showTransactions, setShowTransactions] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  // クレジット残高をリアルタイムで取得
+  // Cloud Function経由でクレジットデータを取得
   useEffect(() => {
     if (!userId) {
-      // userIdがない場合は0円で表示
       setCreditBalance(0);
+      setTransactions([]);
       setLoading(false);
       return;
     }
 
-    const userRef = doc(db, 'users', userId);
-    const unsubscribe = onSnapshot(
-      userRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data();
-          setCreditBalance(data.creditBalance?.amount || 0);
-        } else {
-          // ドキュメントが存在しない場合も0円
-          setCreditBalance(0);
+    let isMounted = true;
+
+    const fetchData = async () => {
+      try {
+        console.log('[CreditBalance] Fetching via Cloud Function...');
+        const data = await getUserCreditData(userId);
+        if (isMounted) {
+          setCreditBalance(data.creditBalance);
+          if (showHistory) {
+            setTransactions(data.transactions);
+          }
+          setLoading(false);
+          console.log('[CreditBalance] Data loaded:', data.creditBalance);
         }
-        setLoading(false);
-      },
-      (error) => {
-        console.error('[CreditBalance] User listener error:', error);
-        // エラー時も0円で表示（読み込み中のままにしない）
-        setCreditBalance(0);
-        setLoading(false);
+      } catch (error) {
+        console.error('[CreditBalance] Cloud Function error:', error);
+        if (isMounted) {
+          setCreditBalance(0);
+          setTransactions([]);
+          setLoading(false);
+        }
       }
-    );
+    };
 
-    return () => unsubscribe();
-  }, [userId]);
+    fetchData();
 
-  // 取引履歴を取得
-  useEffect(() => {
-    if (!userId || !showHistory) {
-      setTransactions([]);
-      return;
-    }
-
-    const q = query(
-      collection(db, 'creditTransactions'),
-      where('userId', '==', userId),
-      orderBy('createdAt', 'desc'),
-      limit(10)
-    );
-
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const txns: CreditTransaction[] = [];
-        snapshot.forEach((doc) => {
-          txns.push({ id: doc.id, ...doc.data() } as CreditTransaction);
-        });
-        setTransactions(txns);
-      },
-      (error) => {
-        console.error('[CreditBalance] Transactions listener error:', error);
-        // エラー時は空のリストを設定
-        setTransactions([]);
-      }
-    );
-
-    return () => unsubscribe();
+    return () => {
+      isMounted = false;
+    };
   }, [userId, showHistory]);
 
   const toggleTransactions = useCallback(() => {

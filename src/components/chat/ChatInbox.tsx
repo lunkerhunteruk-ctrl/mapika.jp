@@ -1,7 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { collection, query, where, orderBy, onSnapshot, Timestamp } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
-import { ChatThread } from '@/types/schema';
+import { getChatThreads, type ChatThreadData } from '@/lib/functions';
 import { ChatThreadView } from './ChatThreadView';
 
 interface ChatInboxProps {
@@ -9,53 +7,54 @@ interface ChatInboxProps {
   userRole: 'host' | 'crew';
 }
 
+// Cloud Functionの型をChatThread風に変換
+type ChatThread = ChatThreadData;
+
 export function ChatInbox({ userId, userRole }: ChatInboxProps) {
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [selectedPropertyId, setSelectedPropertyId] = useState<string | null>(null);
   const [selectedThread, setSelectedThread] = useState<ChatThread | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // スレッド取得
+  // Cloud Function経由でスレッド取得
   useEffect(() => {
-    // userIdが空の場合は即座に空のリストを表示
     if (!userId) {
       setThreads([]);
       setLoading(false);
       return;
     }
 
-    const field = userRole === 'host' ? 'hostId' : 'crewId';
-    const q = query(
-      collection(db, 'chatThreads'),
-      where(field, '==', userId),
-      orderBy('lastMessageAt', 'desc')
-    );
+    let isMounted = true;
 
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const threadList: ChatThread[] = [];
-        snapshot.forEach((doc) => {
-          threadList.push({ id: doc.id, ...doc.data() } as ChatThread);
-        });
-        setThreads(threadList);
-        setLoading(false);
+    const fetchData = async () => {
+      try {
+        console.log('[ChatInbox] Fetching via Cloud Function...');
+        const data = await getChatThreads(userId, userRole);
+        if (isMounted) {
+          setThreads(data.threads);
+          setLoading(false);
+          console.log('[ChatInbox] Threads loaded:', data.threads.length);
 
-        // 初回: 最初の物件を選択
-        if (!selectedPropertyId && threadList.length > 0) {
-          setSelectedPropertyId(threadList[0].propertyId);
+          // 初回: 最初の物件を選択
+          if (data.threads.length > 0 && !selectedPropertyId) {
+            setSelectedPropertyId(data.threads[0].propertyId);
+          }
         }
-      },
-      (error) => {
-        console.error('[Chat] Listener error:', error);
-        setLoading(false);
-        // エラー時は空の状態を表示
-        setThreads([]);
+      } catch (error) {
+        console.error('[ChatInbox] Cloud Function error:', error);
+        if (isMounted) {
+          setThreads([]);
+          setLoading(false);
+        }
       }
-    );
+    };
 
-    return () => unsubscribe();
-  }, [userId, userRole, selectedPropertyId]);
+    fetchData();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [userId, userRole]);
 
   // 物件ごとにスレッドをグループ化
   const threadsByProperty = useMemo(() => {
@@ -95,9 +94,9 @@ export function ChatInbox({ userId, userRole }: ChatInboxProps) {
   };
 
   // 日付フォーマット
-  const formatDate = (timestamp: Timestamp | undefined) => {
+  const formatDate = (timestamp: { seconds: number; nanoseconds: number } | undefined) => {
     if (!timestamp) return '';
-    const date = timestamp.toDate();
+    const date = new Date(timestamp.seconds * 1000);
     const now = new Date();
     const diff = now.getTime() - date.getTime();
     const days = Math.floor(diff / (1000 * 60 * 60 * 24));
@@ -114,8 +113,8 @@ export function ChatInbox({ userId, userRole }: ChatInboxProps) {
   };
 
   // タスク日付フォーマット
-  const formatTaskDate = (timestamp: Timestamp) => {
-    const date = timestamp.toDate();
+  const formatTaskDate = (timestamp: { seconds: number; nanoseconds: number }) => {
+    const date = new Date(timestamp.seconds * 1000);
     return date.toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric' });
   };
 
@@ -123,7 +122,7 @@ export function ChatInbox({ userId, userRole }: ChatInboxProps) {
   if (selectedThread) {
     return (
       <ChatThreadView
-        thread={selectedThread}
+        thread={selectedThread as any}
         userId={userId}
         userRole={userRole}
         onBack={() => setSelectedThread(null)}
@@ -203,8 +202,8 @@ export function ChatInbox({ userId, userRole }: ChatInboxProps) {
                       {/* アバター - ホストが見る場合はクルー、クルーが見る場合はホスト */}
                       <div className="shrink-0">
                         {(() => {
-                          const avatarUrl = userRole === 'host' ? thread.crewAvatar : (thread as any).hostAvatar;
-                          const name = userRole === 'host' ? thread.crewName : ((thread as any).hostName || 'オーナー');
+                          const avatarUrl = userRole === 'host' ? thread.crewAvatar : thread.hostAvatar;
+                          const name = userRole === 'host' ? thread.crewName : (thread.hostName || 'ホスト');
                           return avatarUrl ? (
                             <img
                               src={avatarUrl}

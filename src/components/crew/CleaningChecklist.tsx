@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { SectionIcon } from '@/components/icons/SectionIcons';
 
 interface ChecklistItem {
   id: string;
@@ -30,12 +31,12 @@ const DEFAULT_CHECKLIST: ChecklistItem[] = [
   { id: 'bed-3', label: 'クローゼット内確認', category: 'bedroom' },
 ];
 
-const CATEGORY_LABELS: Record<string, { label: string; icon: string }> = {
-  living: { label: 'リビング', icon: '🛋️' },
-  bathroom: { label: 'バスルーム', icon: '🚿' },
-  kitchen: { label: 'キッチン', icon: '🍳' },
-  bedroom: { label: 'ベッドルーム', icon: '🛏️' },
-  other: { label: 'その他', icon: '📋' },
+const CATEGORY_LABELS: Record<string, { label: string; sectionId: 'living' | 'bathroom' | 'kitchen' | 'bedroom' | 'other' }> = {
+  living: { label: 'リビング', sectionId: 'living' },
+  bathroom: { label: 'バスルーム', sectionId: 'bathroom' },
+  kitchen: { label: 'キッチン', sectionId: 'kitchen' },
+  bedroom: { label: 'ベッドルーム', sectionId: 'bedroom' },
+  other: { label: 'その他', sectionId: 'other' },
 };
 
 interface CleaningChecklistProps {
@@ -160,7 +161,9 @@ export function CleaningChecklist({ onComplete, requiredSupplies = [] }: Cleanin
                 }`}
               >
                 <div className="flex items-center gap-2">
-                  <span className="text-xl">{categoryInfo.icon}</span>
+                  <div className={isComplete ? 'text-emerald-600' : 'text-gray-600'}>
+                    <SectionIcon section={categoryInfo.sectionId} className="w-5 h-5" />
+                  </div>
                   <span className={`font-medium ${isComplete ? 'text-emerald-700' : 'text-gray-700'}`}>
                     {categoryInfo.label}
                   </span>

@@ -32,23 +32,43 @@ export function CreditBalanceCard({ userId, showHistory = true }: CreditBalanceC
 
   // クレジット残高をリアルタイムで取得
   useEffect(() => {
-    if (!userId) return;
+    if (!userId) {
+      // userIdがない場合は0円で表示
+      setCreditBalance(0);
+      setLoading(false);
+      return;
+    }
 
     const userRef = doc(db, 'users', userId);
-    const unsubscribe = onSnapshot(userRef, (snapshot) => {
-      if (snapshot.exists()) {
-        const data = snapshot.data();
-        setCreditBalance(data.creditBalance?.amount || 0);
+    const unsubscribe = onSnapshot(
+      userRef,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const data = snapshot.data();
+          setCreditBalance(data.creditBalance?.amount || 0);
+        } else {
+          // ドキュメントが存在しない場合も0円
+          setCreditBalance(0);
+        }
+        setLoading(false);
+      },
+      (error) => {
+        console.error('[CreditBalance] User listener error:', error);
+        // エラー時も0円で表示（読み込み中のままにしない）
+        setCreditBalance(0);
+        setLoading(false);
       }
-      setLoading(false);
-    });
+    );
 
     return () => unsubscribe();
   }, [userId]);
 
   // 取引履歴を取得
   useEffect(() => {
-    if (!userId || !showHistory) return;
+    if (!userId || !showHistory) {
+      setTransactions([]);
+      return;
+    }
 
     const q = query(
       collection(db, 'creditTransactions'),
@@ -57,13 +77,21 @@ export function CreditBalanceCard({ userId, showHistory = true }: CreditBalanceC
       limit(10)
     );
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const txns: CreditTransaction[] = [];
-      snapshot.forEach((doc) => {
-        txns.push({ id: doc.id, ...doc.data() } as CreditTransaction);
-      });
-      setTransactions(txns);
-    });
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const txns: CreditTransaction[] = [];
+        snapshot.forEach((doc) => {
+          txns.push({ id: doc.id, ...doc.data() } as CreditTransaction);
+        });
+        setTransactions(txns);
+      },
+      (error) => {
+        console.error('[CreditBalance] Transactions listener error:', error);
+        // エラー時は空のリストを設定
+        setTransactions([]);
+      }
+    );
 
     return () => unsubscribe();
   }, [userId, showHistory]);
@@ -74,9 +102,9 @@ export function CreditBalanceCard({ userId, showHistory = true }: CreditBalanceC
 
   if (loading) {
     return (
-      <div className="bg-gradient-to-r from-emerald-500 to-emerald-600 rounded-xl p-4 text-white animate-pulse">
-        <div className="h-6 bg-white/20 rounded w-24 mb-2"></div>
-        <div className="h-10 bg-white/20 rounded w-32"></div>
+      <div className="bg-gradient-to-r from-emerald-500 to-emerald-600 rounded-xl p-4 text-white">
+        <p className="text-emerald-100 text-sm">友だち紹介クレジット</p>
+        <p className="text-2xl font-bold mt-1">読み込み中...</p>
       </div>
     );
   }
@@ -88,8 +116,10 @@ export function CreditBalanceCard({ userId, showHistory = true }: CreditBalanceC
         <div className="flex items-center justify-between">
           <div>
             <p className="text-emerald-100 text-sm flex items-center gap-1">
-              <span>💰</span>
-              クレジット残高
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
+              </svg>
+              友だち紹介クレジット
             </p>
             <p className="text-3xl font-bold mt-1">
               ¥{creditBalance.toLocaleString()}
@@ -104,7 +134,7 @@ export function CreditBalanceCard({ userId, showHistory = true }: CreditBalanceC
         </div>
 
         {/* 使い方説明 */}
-        {creditBalance > 0 && (
+        {creditBalance > 0 ? (
           <div className="mt-3 bg-white/10 rounded-lg p-3 text-sm">
             <p className="text-emerald-100">
               例: ¥10,000の仕事 → 最大¥1,000使用可能
@@ -113,12 +143,9 @@ export function CreditBalanceCard({ userId, showHistory = true }: CreditBalanceC
               → 受取額: ¥8,000 + ¥1,000 = <span className="font-bold text-white">¥9,000</span>
             </p>
           </div>
-        )}
-
-        {/* 紹介で獲得メッセージ */}
-        {creditBalance === 0 && (
+        ) : (
           <div className="mt-3 bg-white/10 rounded-lg p-3 text-sm text-emerald-100">
-            友達を紹介すると<span className="font-bold text-white">¥2,000</span>のクレジットがもらえます！
+            友だちを紹介すると<span className="font-bold text-white">¥2,000</span>のクレジットがもらえます！
           </div>
         )}
       </div>

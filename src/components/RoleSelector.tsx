@@ -27,8 +27,10 @@ export function RoleSelector({ onSelect, onClose, currentRole }: RoleSelectorPro
               }`}
             >
               <div className="flex items-center gap-4">
-                <div className="w-14 h-14 bg-blue-100 rounded-full flex items-center justify-center text-3xl">
-                  🧹
+                <div className="w-14 h-14 bg-blue-100 rounded-full flex items-center justify-center">
+                  <svg className="w-7 h-7 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
+                  </svg>
                 </div>
                 <div className="flex-1">
                   <p className="font-bold text-gray-800">清掃クルー</p>
@@ -52,8 +54,10 @@ export function RoleSelector({ onSelect, onClose, currentRole }: RoleSelectorPro
               }`}
             >
               <div className="flex items-center gap-4">
-                <div className="w-14 h-14 bg-emerald-100 rounded-full flex items-center justify-center text-3xl">
-                  🏠
+                <div className="w-14 h-14 bg-emerald-100 rounded-full flex items-center justify-center">
+                  <svg className="w-7 h-7 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+                  </svg>
                 </div>
                 <div className="flex-1">
                   <p className="font-bold text-gray-800">物件ホスト</p>

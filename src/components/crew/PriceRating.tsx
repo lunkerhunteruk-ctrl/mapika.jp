@@ -49,7 +49,7 @@ export function getPriceRatingInfo(level: PriceRatingLevel): PriceRatingInfo {
     5: {
       level: 5,
       stars: 5,
-      label: '🟡 お宝案件',
+      label: 'お宝案件',
       labelShort: 'お宝',
       description: '激レア高報酬！相場より大幅に高い。早い者勝ち！',
       color: 'text-amber-600',       // ゴールド
@@ -60,7 +60,7 @@ export function getPriceRatingInfo(level: PriceRatingLevel): PriceRatingInfo {
     4: {
       level: 4,
       stars: 4,
-      label: '🔵 好条件',
+      label: '好条件',
       labelShort: '好条件',
       description: '相場より高め。狙い目の案件です',
       color: 'text-blue-600',        // ブルー
@@ -71,7 +71,7 @@ export function getPriceRatingInfo(level: PriceRatingLevel): PriceRatingInfo {
     3: {
       level: 3,
       stars: 3,
-      label: '🟢 標準',
+      label: '標準',
       labelShort: '標準',
       description: '相場通りの報酬。安定した案件です',
       color: 'text-emerald-600',     // グリーン（ブランドカラー）
@@ -82,7 +82,7 @@ export function getPriceRatingInfo(level: PriceRatingLevel): PriceRatingInfo {
     2: {
       level: 2,
       stars: 2,
-      label: '🩶 お手軽',
+      label: 'お手軽',
       labelShort: 'お手軽',
       description: '近場でサクッと。経験を積みたい方に',
       color: 'text-slate-600',       // スレートグレー
@@ -93,7 +93,7 @@ export function getPriceRatingInfo(level: PriceRatingLevel): PriceRatingInfo {
     1: {
       level: 1,
       stars: 1,
-      label: '🩶 お手軽',
+      label: 'お手軽',
       labelShort: 'お手軽',
       description: '近場でサクッと。スキマ時間に',
       color: 'text-slate-500',       // スレートグレー
@@ -105,6 +105,15 @@ export function getPriceRatingInfo(level: PriceRatingLevel): PriceRatingInfo {
 
   return ratings[level];
 }
+
+// レベルに応じたドットカラー
+const DOT_COLORS: Record<PriceRatingLevel, string> = {
+  5: '#F59E0B', // ゴールド
+  4: '#3B82F6', // ブルー
+  3: '#00BF00', // グリーン
+  2: '#9CA3AF', // グレー
+  1: '#9CA3AF', // グレー
+};
 
 interface PriceRatingBadgeProps {
   level: PriceRatingLevel;
@@ -127,6 +136,12 @@ export function PriceRatingBadge({
     lg: 'px-4 py-1.5 text-base gap-2',
   };
 
+  const dotSizeClasses = {
+    sm: 'w-2 h-2',
+    md: 'w-2.5 h-2.5',
+    lg: 'w-3 h-3',
+  };
+
   return (
     <span
       className={`
@@ -136,13 +151,10 @@ export function PriceRatingBadge({
       `}
     >
       {showStars && (
-        <span className="flex items-center text-amber-500">
-          {Array.from({ length: info.stars }).map((_, i) => (
-            <svg key={i} className={size === 'sm' ? 'w-3 h-3' : size === 'md' ? 'w-3.5 h-3.5' : 'w-4 h-4'} fill="currentColor" viewBox="0 0 24 24">
-              <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
-            </svg>
-          ))}
-        </span>
+        <span
+          className={`${dotSizeClasses[size]} rounded-full inline-block`}
+          style={{ backgroundColor: DOT_COLORS[level] }}
+        />
       )}
       {showLabel && <span>{size === 'sm' ? info.labelShort : info.label}</span>}
     </span>
@@ -200,11 +212,11 @@ export function PriceRatingCard({ level, amount, marketAverage }: PriceRatingCar
 // フィルター用の選択肢（カラースキーム対応）
 // value: -1 は ★1-2（お手軽）を表す特別な値
 export const PRICE_RATING_FILTER_OPTIONS = [
-  { value: 0, label: 'すべて', labelLong: 'すべての案件', iconType: 'clipboard' as const, color: null },
-  { value: 5, label: '🟡 お宝', labelLong: '🟡 お宝案件（激レア高報酬）', iconType: 'fire' as const, color: '#F59E0B' },
-  { value: 4, label: '🔵 好条件', labelLong: '🔵 好条件（相場より高め）', iconType: 'sparkle' as const, color: '#3B82F6' },
-  { value: 3, label: '🟢 標準', labelLong: '🟢 標準（相場通り）', iconType: 'thumbsup' as const, color: '#00BF00' },
-  { value: -1, label: '🩶 お手軽', labelLong: '🩶 お手軽（近場でサクッと）', iconType: 'book' as const, color: '#708090' },
+  { value: 0, label: 'すべて', labelLong: 'すべての案件', iconType: 'clipboard' as const, color: null, dotColor: null },
+  { value: 5, label: 'お宝', labelLong: 'お宝案件（激レア高報酬）', iconType: 'fire' as const, color: '#F59E0B', dotColor: '#F59E0B' },
+  { value: 4, label: '好条件', labelLong: '好条件（相場より高め）', iconType: 'sparkle' as const, color: '#3B82F6', dotColor: '#3B82F6' },
+  { value: 3, label: '標準', labelLong: '標準（相場通り）', iconType: 'thumbsup' as const, color: '#00BF00', dotColor: '#00BF00' },
+  { value: -1, label: 'お手軽', labelLong: 'お手軽（近場でサクッと）', iconType: 'book' as const, color: '#708090', dotColor: '#9CA3AF' },
 ];
 
 // フィルタリング関数

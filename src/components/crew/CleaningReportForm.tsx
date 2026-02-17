@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CleaningChecklist } from './CleaningChecklist';
 import { PhotoUploader, type PhotoItem } from './PhotoUploader';
 import type { TaskForMap } from '@/types';
+import { SectionIcon } from '@/components/icons/SectionIcons';
 
 interface CleaningReportFormProps {
   task: TaskForMap;
@@ -219,30 +220,40 @@ export function CleaningReportForm({ task, userId, onSubmit, onCancel, isSubmitt
               <div>
                 <p className="text-sm text-gray-500 mb-2">撮影写真</p>
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="bg-emerald-50 rounded-lg p-2 text-center">
-                    <span className="text-lg">🚿</span>
-                    <p className="text-xs text-gray-600">トイレ・水回り</p>
+                  <div className="bg-emerald-50 rounded-lg p-2 flex flex-col items-center">
+                    <div className="text-emerald-600">
+                      <SectionIcon section="bathroom" className="w-5 h-5" />
+                    </div>
+                    <p className="text-xs text-gray-600 mt-1">トイレ・水回り</p>
                     <p className="font-bold text-emerald-600">{photoCounts.bathroom}枚</p>
                   </div>
-                  <div className="bg-emerald-50 rounded-lg p-2 text-center">
-                    <span className="text-lg">🛏️</span>
-                    <p className="text-xs text-gray-600">ベッドメイキング</p>
+                  <div className="bg-emerald-50 rounded-lg p-2 flex flex-col items-center">
+                    <div className="text-emerald-600">
+                      <SectionIcon section="bedroom" className="w-5 h-5" />
+                    </div>
+                    <p className="text-xs text-gray-600 mt-1">ベッドメイキング</p>
                     <p className="font-bold text-emerald-600">{photoCounts.bed}枚</p>
                   </div>
-                  <div className="bg-emerald-50 rounded-lg p-2 text-center">
-                    <span className="text-lg">🍳</span>
-                    <p className="text-xs text-gray-600">キッチン・リビング</p>
+                  <div className="bg-emerald-50 rounded-lg p-2 flex flex-col items-center">
+                    <div className="text-emerald-600">
+                      <SectionIcon section="kitchen" className="w-5 h-5" />
+                    </div>
+                    <p className="text-xs text-gray-600 mt-1">キッチン・リビング</p>
                     <p className="font-bold text-emerald-600">{photoCounts.kitchen}枚</p>
                   </div>
-                  <div className="bg-emerald-50 rounded-lg p-2 text-center">
-                    <span className="text-lg">🧴</span>
-                    <p className="text-xs text-gray-600">アメニティ</p>
+                  <div className="bg-emerald-50 rounded-lg p-2 flex flex-col items-center">
+                    <div className="text-emerald-600">
+                      <SectionIcon section="amenity" className="w-5 h-5" />
+                    </div>
+                    <p className="text-xs text-gray-600 mt-1">アメニティ</p>
                     <p className="font-bold text-emerald-600">{photoCounts.amenity}枚</p>
                   </div>
                   {photoCounts.issue > 0 && (
-                    <div className="bg-yellow-50 rounded-lg p-2 text-center">
-                      <span className="text-lg">⚠️</span>
-                      <p className="text-xs text-gray-600">問題・特記事項</p>
+                    <div className="bg-yellow-50 rounded-lg p-2 flex flex-col items-center">
+                      <div className="text-yellow-600">
+                        <SectionIcon section="issue" className="w-5 h-5" />
+                      </div>
+                      <p className="text-xs text-gray-600 mt-1">問題・特記事項</p>
                       <p className="font-bold text-yellow-600">{photoCounts.issue}枚</p>
                     </div>
                   )}

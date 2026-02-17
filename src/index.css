@@ -120,12 +120,27 @@ html {
   }
 }
 
+@keyframes gold-border-pulse {
+  0%, 100% {
+    border-color: #F59E0B;
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.4);
+  }
+  50% {
+    border-color: #D97706;
+    box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.2);
+  }
+}
+
 .animate-pulse-slow {
   animation: pulse-slow 2s ease-in-out infinite;
 }
 
 .animate-border-pulse {
   animation: border-pulse 2s ease-in-out infinite;
+}
+
+.animate-gold-border-pulse {
+  animation: gold-border-pulse 1.5s ease-in-out infinite;
 }
 
 /* Mapika Map Marker Animations */
@@ -238,4 +253,129 @@ html {
 
 .animate-emergency-border-pulse {
   animation: emergency-border-pulse 0.8s ease-in-out infinite;
+}
+
+/* 清掃中用 - 青いゆっくり点滅エフェクト */
+@keyframes cleaning-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(59, 130, 246, 0.2);
+  }
+}
+
+.animate-cleaning-pulse {
+  animation: cleaning-pulse 2s ease-in-out infinite;
+}
+
+/* ========================================
+   マピカ「ピカッと光る」マーカーアニメーション
+   ======================================== */
+
+/* リップルエフェクト - 外側に広がる波紋 */
+@keyframes ripple {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(2);
+    opacity: 0;
+  }
+}
+
+@keyframes ripple-fast {
+  0% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+.animate-ripple {
+  animation: ripple 2.5s ease-out infinite;
+}
+
+.animate-ripple-fast {
+  animation: ripple-fast 1s ease-out infinite;
+}
+
+.animate-ripple-delayed {
+  animation: ripple 2.5s ease-out infinite 1.25s;
+}
+
+/* ソフトグロー - 柔らかい呼吸アニメーション */
+@keyframes soft-glow {
+  0%, 100% {
+    filter: brightness(1);
+    box-shadow:
+      0 4px 20px -2px currentColor,
+      0 0 0 0 rgba(255, 255, 255, 0);
+  }
+  50% {
+    filter: brightness(1.15);
+    box-shadow:
+      0 6px 28px -2px currentColor,
+      0 0 8px 2px rgba(255, 255, 255, 0.3);
+  }
+}
+
+.animate-soft-glow {
+  animation: soft-glow 2.5s ease-in-out infinite;
+}
+
+/* ゴールドグロー - キラキラ輝くエフェクト */
+@keyframes gold-glow {
+  0%, 100% {
+    filter: brightness(1) saturate(1);
+    box-shadow:
+      0 4px 24px -2px rgba(245, 158, 11, 0.6),
+      0 0 0 0 rgba(252, 211, 77, 0);
+  }
+  25% {
+    filter: brightness(1.2) saturate(1.1);
+    box-shadow:
+      0 6px 32px -2px rgba(251, 191, 36, 0.7),
+      0 0 12px 4px rgba(252, 211, 77, 0.4);
+  }
+  50% {
+    filter: brightness(1.3) saturate(1.2);
+    box-shadow:
+      0 8px 36px -2px rgba(252, 211, 77, 0.8),
+      0 0 16px 6px rgba(253, 230, 138, 0.5);
+  }
+  75% {
+    filter: brightness(1.15) saturate(1.05);
+    box-shadow:
+      0 5px 28px -2px rgba(245, 158, 11, 0.65),
+      0 0 8px 2px rgba(251, 191, 36, 0.3);
+  }
+}
+
+.animate-gold-glow {
+  animation: gold-glow 2s ease-in-out infinite;
+}
+
+/* 緊急グロー - 強い点滅エフェクト */
+@keyframes emergency-glow {
+  0%, 100% {
+    filter: brightness(1);
+    box-shadow:
+      0 4px 24px -2px rgba(239, 68, 68, 0.6),
+      0 0 0 0 rgba(248, 113, 113, 0);
+  }
+  50% {
+    filter: brightness(1.25);
+    box-shadow:
+      0 6px 32px -2px rgba(248, 113, 113, 0.8),
+      0 0 20px 8px rgba(252, 165, 165, 0.5);
+  }
+}
+
+.animate-emergency-glow {
+  animation: emergency-glow 0.8s ease-in-out infinite;
 }

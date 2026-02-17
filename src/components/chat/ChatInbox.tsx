@@ -17,6 +17,13 @@ export function ChatInbox({ userId, userRole }: ChatInboxProps) {
 
   // スレッド取得
   useEffect(() => {
+    // userIdが空の場合は即座に空のリストを表示
+    if (!userId) {
+      setThreads([]);
+      setLoading(false);
+      return;
+    }
+
     const field = userRole === 'host' ? 'hostId' : 'crewId';
     const q = query(
       collection(db, 'chatThreads'),
@@ -24,19 +31,28 @@ export function ChatInbox({ userId, userRole }: ChatInboxProps) {
       orderBy('lastMessageAt', 'desc')
     );
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const threadList: ChatThread[] = [];
-      snapshot.forEach((doc) => {
-        threadList.push({ id: doc.id, ...doc.data() } as ChatThread);
-      });
-      setThreads(threadList);
-      setLoading(false);
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const threadList: ChatThread[] = [];
+        snapshot.forEach((doc) => {
+          threadList.push({ id: doc.id, ...doc.data() } as ChatThread);
+        });
+        setThreads(threadList);
+        setLoading(false);
 
-      // 初回: 最初の物件を選択
-      if (!selectedPropertyId && threadList.length > 0) {
-        setSelectedPropertyId(threadList[0].propertyId);
+        // 初回: 最初の物件を選択
+        if (!selectedPropertyId && threadList.length > 0) {
+          setSelectedPropertyId(threadList[0].propertyId);
+        }
+      },
+      (error) => {
+        console.error('[Chat] Listener error:', error);
+        setLoading(false);
+        // エラー時は空の状態を表示
+        setThreads([]);
       }
-    });
+    );
 
     return () => unsubscribe();
   }, [userId, userRole, selectedPropertyId]);
@@ -184,21 +200,25 @@ export function ChatInbox({ userId, userRole }: ChatInboxProps) {
                       onClick={() => setSelectedThread(thread)}
                       className="w-full px-4 py-3 flex items-start gap-3 hover:bg-gray-50 transition-colors text-left"
                     >
-                      {/* アバター */}
+                      {/* アバター - ホストが見る場合はクルー、クルーが見る場合はホスト */}
                       <div className="shrink-0">
-                        {thread.crewAvatar ? (
-                          <img
-                            src={thread.crewAvatar}
-                            alt={thread.crewName}
-                            className="w-12 h-12 rounded-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-12 h-12 rounded-full bg-emerald-100 flex items-center justify-center">
-                            <span className="text-emerald-600 font-medium text-lg">
-                              {thread.crewName.charAt(0)}
-                            </span>
-                          </div>
-                        )}
+                        {(() => {
+                          const avatarUrl = userRole === 'host' ? thread.crewAvatar : (thread as any).hostAvatar;
+                          const name = userRole === 'host' ? thread.crewName : ((thread as any).hostName || 'オーナー');
+                          return avatarUrl ? (
+                            <img
+                              src={avatarUrl}
+                              alt={name}
+                              className="w-12 h-12 rounded-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-12 h-12 rounded-full bg-emerald-100 flex items-center justify-center">
+                              <span className="text-emerald-600 font-medium text-lg">
+                                {name.charAt(0)}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       {/* コンテンツ */}

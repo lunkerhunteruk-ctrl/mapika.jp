@@ -11,10 +11,8 @@ import {
   type PriceRatingLevel,
 } from '@/components/crew/PriceRating';
 import type { TaskForMap } from '@/types';
-import type { CleaningReport } from '@/components/crew/CleaningReportForm';
-import { analyzeCleaningReport, createStripeAccount, createStripeAccountLink } from '@/lib/functions';
-import { capturePayment, cancelPayment, sendMeterEvent } from '@/lib/stripe';
-import { doc, updateDoc, Timestamp, getDoc } from 'firebase/firestore';
+import { createStripeAccount, createStripeAccountLink } from '@/lib/functions';
+import { doc, getDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import type { User } from '@/types/schema';
 
@@ -50,6 +48,7 @@ const MOCK_TASKS: TaskForMap[] = [
     status: 'open',
     pricing: { model: 'fixed', amount: 9000, currency: 'jpy', estimated_hours: 2 },
     is_emergency: true,
+    requires_photo_report: true,
     geo: { lat: 35.6812, lng: 139.7671 },
     assignedCrewId: null,
     matchedAt: null,
@@ -69,6 +68,7 @@ const MOCK_TASKS: TaskForMap[] = [
     status: 'open',
     pricing: { model: 'fixed', amount: 7500, currency: 'jpy', estimated_hours: 3 },
     is_emergency: false,
+    requires_photo_report: false,
     geo: { lat: 35.6595, lng: 139.7005 },
     assignedCrewId: null,
     matchedAt: null,
@@ -87,6 +87,7 @@ const MOCK_TASKS: TaskForMap[] = [
     status: 'open',
     pricing: { model: 'fixed', amount: 6000, currency: 'jpy', estimated_hours: 2.5 },
     is_emergency: false,
+    requires_photo_report: false,
     geo: { lat: 35.6896, lng: 139.6917 },
     assignedCrewId: null,
     matchedAt: null,
@@ -106,6 +107,7 @@ const MOCK_TASKS: TaskForMap[] = [
     status: 'open',
     pricing: { model: 'fixed', amount: 4500, currency: 'jpy', estimated_hours: 2 },
     is_emergency: false,
+    requires_photo_report: false,
     geo: { lat: 35.6762, lng: 139.6503 },
     assignedCrewId: null,
     matchedAt: null,
@@ -124,6 +126,7 @@ const MOCK_TASKS: TaskForMap[] = [
     status: 'open',
     pricing: { model: 'fixed', amount: 3500, currency: 'jpy', estimated_hours: 1.5 },
     is_emergency: false,
+    requires_photo_report: false,
     geo: { lat: 35.6580, lng: 139.7016 },
     assignedCrewId: null,
     matchedAt: null,
@@ -302,98 +305,12 @@ export function CrewApp() {
   }, [handleCloseDrawer]);
 
   // 清掃完了
-  const handleCleaningComplete = useCallback(async (report: CleaningReport) => {
-    console.log('[CrewApp] Cleaning completed:', report);
-
-    try {
-      // 1. Get task data
-      const task = workflowTask;
-      if (!task || !task.payment?.stripePaymentIntentId) {
-        alert('タスク情報が見つかりません');
-        return;
-      }
-
-      // 2. Extract image URLs from report
-      const imageUrls = report.photos
-        .map(photo => photo.url)
-        .filter((url): url is string => url !== undefined);
-
-      // 3. Call AI inspection
-      alert('AI検品を開始しています...');
-      const analysisResult = await analyzeCleaningReport(task.id, imageUrls);
-
-      // 4. Handle AI inspection result
-      if (analysisResult.status === 'approved') {
-        // AI検品合格 → 売上確定
-        const captureResult = await capturePayment(task.payment.stripePaymentIntentId);
-
-        if (!captureResult.success) {
-          alert('決済確定に失敗しました。管理者に連絡してください。');
-          return;
-        }
-
-        // Update Firestore task status
-        await updateDoc(doc(db, 'tasks', task.id), {
-          status: 'completed',
-          'payment.capturedAt': Timestamp.now(),
-        });
-
-        // 5. Send Billing Meter Event（使用量メーター送信）
-        try {
-          // ホストのStripe Customer IDを取得
-          const hostDoc = await getDoc(doc(db, 'users', task.hostId));
-          if (hostDoc.exists()) {
-            const hostData = hostDoc.data() as User;
-            if (hostData.stripeCustomerId) {
-              await sendMeterEvent(
-                hostData.stripeCustomerId,
-                task.payment.platformFee,
-                task.id,
-                'cleaning_task_completed'
-              );
-              console.log('✅ Meter event sent:', task.payment.platformFee);
-            }
-          }
-        } catch (meterError) {
-          // メーター送信失敗しても処理は続行（ログのみ）
-          console.warn('⚠️ Meter event failed (non-critical):', meterError);
-        }
-
-        alert('🎉 AI検品合格！決済が完了しました。報酬が確定しました！');
-      } else {
-        // AI検品不合格 → 決済キャンセル
-        const cancelResult = await cancelPayment(
-          task.payment.stripePaymentIntentId,
-          'AI検品不合格'
-        );
-
-        if (!cancelResult.success) {
-          alert('決済キャンセルに失敗しました。管理者に連絡してください。');
-          return;
-        }
-
-        // Update Firestore task status
-        await updateDoc(doc(db, 'tasks', task.id), {
-          status: 'cancelled',
-          'cancelInfo.cancelledAt': Timestamp.now(),
-          'cancelInfo.cancelledBy': 'system',
-          'cancelInfo.reason': 'AI検品不合格',
-          'cancelInfo.wasGracePeriod': false,
-          'cancelInfo.penaltyApplied': true,
-        });
-
-        const issues = analysisResult.issues.join('\n- ');
-        alert(`❌ AI検品不合格\n\n問題点:\n- ${issues}\n\n決済をキャンセルしました。`);
-      }
-
-      setWorkflowTask(null);
-      // Refresh tasks
-      window.location.reload();
-    } catch (error) {
-      console.error('Cleaning completion failed:', error);
-      alert('処理中にエラーが発生しました。もう一度お試しください。');
-    }
-  }, [workflowTask]);
+  // CleaningCompletionFlowが内部で全ての処理（写真アップロード、AI評価、決済処理）を実行するため、
+  // ここではworkflowを閉じるだけでOK
+  const handleCleaningComplete = useCallback(() => {
+    console.log('[CrewApp] Cleaning completed');
+    setWorkflowTask(null);
+  }, []);
 
   // 初期化中
   if (!isReady) {
@@ -412,7 +329,11 @@ export function CrewApp() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
         <div className="text-center">
-          <div className="text-red-500 text-5xl mb-4">⚠️</div>
+          <div className="text-red-500 text-5xl mb-4">
+            <svg className="w-12 h-12 mx-auto" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+          </div>
           <h2 className="text-xl font-bold text-gray-800 mb-2">初期化エラー</h2>
           <p className="text-gray-600 mb-4">{error.message}</p>
           <button
@@ -560,7 +481,12 @@ export function CrewApp() {
 
             {/* 報酬評価フィルター */}
             <div>
-              <p className="text-xs text-gray-500 mb-1">💰 報酬の魅力度</p>
+              <p className="text-xs text-gray-500 mb-1 flex items-center gap-1">
+                <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                報酬の魅力度
+              </p>
               <div className="flex gap-1 flex-wrap">
                 {PRICE_RATING_FILTER_OPTIONS.map((option) => {
                   const count = option.value === 0
@@ -578,7 +504,15 @@ export function CrewApp() {
                           : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                       }`}
                     >
-                      <span>{option.emoji}</span>
+                      {option.value > 0 && (
+                        <span className="flex items-center gap-0.5">
+                          {Array.from({ length: option.value }).map((_, i) => (
+                            <svg key={i} className="w-2.5 h-2.5" fill="currentColor" viewBox="0 0 24 24">
+                              <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+                            </svg>
+                          ))}
+                        </span>
+                      )}
                       <span>{option.label}</span>
                       <span className="opacity-60">({count})</span>
                     </button>
@@ -621,7 +555,9 @@ export function CrewApp() {
             <h2 className="font-bold text-lg text-gray-800">募集中の案件</h2>
             {tasks.length === 0 ? (
               <div className="text-center py-12 text-gray-400">
-                <p className="text-4xl mb-2">📭</p>
+                <svg className="w-16 h-16 mx-auto mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <path d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4"/>
+                </svg>
                 <p>現在募集中の案件はありません</p>
               </div>
             ) : (
@@ -652,7 +588,17 @@ export function CrewApp() {
                             : 'bg-blue-100 text-blue-700'
                           }
                         `}>
-                          {task.is_emergency ? '🚨 緊急' : '🧹 通常'}
+                          {task.is_emergency ? (
+                            <span className="flex items-center gap-0.5">
+                              <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
+                              緊急
+                            </span>
+                          ) : (
+                            <span className="flex items-center gap-0.5">
+                              <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" /></svg>
+                              通常
+                            </span>
+                          )}
                         </span>
                       </div>
                       <span className="font-bold text-gray-800 text-lg">
@@ -748,7 +694,15 @@ export function CrewApp() {
             }`}>
               <div className="flex items-start gap-3">
                 <span className="text-2xl">
-                  {stripeAccountId ? '✅' : '⚠️'}
+                  {stripeAccountId ? (
+                    <svg className="w-6 h-6 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                  ) : (
+                    <svg className="w-6 h-6 text-yellow-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                    </svg>
+                  )}
                 </span>
                 <div className="flex-1">
                   <h3 className="font-bold text-gray-800 mb-1">
@@ -799,7 +753,8 @@ export function CrewApp() {
         )}
       </main>
 
-      {/* Bottom Navigation */}
+      {/* Bottom Navigation (hidden when workflow is active) */}
+      {!workflowTask && (
       <nav className="bg-white border-t border-gray-200 px-4 py-2 flex-shrink-0 safe-bottom">
         <div className="flex justify-around">
           <button
@@ -808,7 +763,9 @@ export function CrewApp() {
               activeTab === 'map' ? 'text-blue-500' : 'text-gray-400'
             }`}
           >
-            <span className="text-2xl">🗺️</span>
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/>
+            </svg>
             <span className="text-xs mt-1">マップ</span>
           </button>
           <button
@@ -817,7 +774,9 @@ export function CrewApp() {
               activeTab === 'tasks' ? 'text-blue-500' : 'text-gray-400'
             }`}
           >
-            <span className="text-2xl">📋</span>
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"/>
+            </svg>
             <span className="text-xs mt-1">案件</span>
           </button>
           <button
@@ -826,11 +785,14 @@ export function CrewApp() {
               activeTab === 'profile' ? 'text-blue-500' : 'text-gray-400'
             }`}
           >
-            <span className="text-2xl">👤</span>
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/>
+            </svg>
             <span className="text-xs mt-1">マイページ</span>
           </button>
         </div>
       </nav>
+      )}
 
       {/* Task Detail Drawer */}
       <TaskDetailDrawer
@@ -849,7 +811,8 @@ export function CrewApp() {
         <TaskWorkflow
           task={workflowTask}
           crewId={profile?.userId || ''}
-          propertyName={`物件 ${workflowTask.propertyId}`}
+          propertyName={workflowTask.propertyName || '物件名未設定'}
+          propertyPhotoUrl={workflowTask.photoUrl}
           onClose={() => setWorkflowTask(null)}
           onComplete={handleCleaningComplete}
         />

@@ -81,7 +81,9 @@ export function ReferralQRSection({ crewId, displayName }: ReferralQRSectionProp
         className="w-full px-4 py-4 flex items-center gap-3 hover:bg-gray-50 transition-colors"
       >
         <div className="w-10 h-10 bg-emerald-100 rounded-full flex items-center justify-center">
-          <span className="text-xl">🎁</span>
+          <svg className="w-5 h-5 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path d="M12 8v13m0-13V6a2 2 0 112 2h-2zm0 0V5.5A2.5 2.5 0 109.5 8H12zm-7 4h14M5 12a2 2 0 110-4h14a2 2 0 110 4M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7" />
+          </svg>
         </div>
         <div className="flex-1 text-left">
           <p className="font-bold text-gray-800">友達紹介プログラム</p>
@@ -106,13 +108,15 @@ export function ReferralQRSection({ crewId, displayName }: ReferralQRSectionProp
           {/* 特典説明 */}
           <div className="bg-gradient-to-r from-emerald-50 to-emerald-100 rounded-lg p-4 mt-4">
             <div className="flex items-start gap-3">
-              <span className="text-2xl">🎉</span>
+              <svg className="w-6 h-6 text-emerald-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path d="M5 3l14 9-14 9V3z" />
+              </svg>
               <div>
                 <p className="font-bold text-emerald-800">紹介特典</p>
                 <p className="text-sm text-emerald-700 mt-1">
                   あなたのリンクから登録した友達が初仕事を完了すると、
                   <span className="font-bold">あなたと友達の両方</span>に
-                  5,000円分のクレジットがもらえます！
+                  2,000円分のクレジットがもらえます！
                 </p>
               </div>
             </div>

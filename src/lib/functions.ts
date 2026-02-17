@@ -1,5 +1,6 @@
 import { getFunctions, httpsCallable } from 'firebase/functions';
-import { app } from './firebase';
+import { doc, deleteDoc } from 'firebase/firestore';
+import { app, db } from './firebase';
 
 const functions = getFunctions(app, 'asia-northeast1');
 
@@ -153,24 +154,42 @@ export async function publishTask(params: {
   return result.data;
 }
 
+export type CancellationReason =
+  | 'grace_period'
+  | 'guest_present'
+  | 'property_issue'
+  | 'personal_emergency'
+  | 'host_schedule_change'
+  | 'other';
+
 export interface CancelTaskResult {
   success: boolean;
   wasGracePeriod: boolean;
   penaltyApplied: boolean;
+  compensationAmount: number;
+  compensationPaidTo?: 'crew' | 'host';
   newStatus: string;
   isEmergency: boolean;
 }
 
 export async function cancelTask(
   taskId: string,
-  reason: string,
-  cancelledBy: 'crew' | 'host'
+  reason: CancellationReason,
+  cancelledBy: 'crew' | 'host',
+  reasonText?: string,
+  evidencePhotos?: string[]
 ) {
   const fn = httpsCallable<
-    { taskId: string; reason: string; cancelledBy: 'crew' | 'host' },
+    {
+      taskId: string;
+      reason: CancellationReason;
+      cancelledBy: 'crew' | 'host';
+      reasonText?: string;
+      evidencePhotos?: string[];
+    },
     CancelTaskResult
   >(functions, 'cancelTask');
-  const result = await fn({ taskId, reason, cancelledBy });
+  const result = await fn({ taskId, reason, cancelledBy, reasonText, evidencePhotos });
   return result.data;
 }
 
@@ -197,13 +216,24 @@ export async function matchTask(taskId: string, crewId: string) {
 export interface AnalysisResult {
   taskId: string;
   status: 'approved' | 'rejected';
+  overallScore?: number; // 100点満点のスコア
   quality: {
     overall: number;
     cleanliness: number;
     completeness: number;
     attention_to_detail: number;
   };
+  scoreReasons?: {
+    cleanliness?: string;
+    completeness?: string;
+    attention_to_detail?: string;
+  };
+  detectedAreas?: string[];
+  missingAreas?: string[];
   issues: string[];
+  positivePoints?: string[];
+  feedback?: string;
+  crewFeedback?: string;
   analyzedAt: unknown;
 }
 
@@ -507,5 +537,50 @@ export async function startCleaningWithCredit(
     StartCleaningWithCreditResult
   >(functions, 'startCleaningWithCredit');
   const result = await fn({ taskId, crewId, creditToUse, location, entrancePhotoUrl });
+  return result.data;
+}
+
+// ============================================
+// Task Deletion (Direct Firestore)
+// ============================================
+
+/**
+ * タスクを削除する（ホスト専用）
+ * Firestore rulesでhostIdチェックが行われる
+ */
+export async function deleteTask(taskId: string): Promise<{ success: boolean }> {
+  const taskRef = doc(db, 'tasks', taskId);
+  await deleteDoc(taskRef);
+  return { success: true };
+}
+
+export async function manualCompleteTask(taskId: string): Promise<{ success: boolean; taskId: string }> {
+  const fn = httpsCallable<{ taskId: string }, { success: boolean; taskId: string }>(functions, 'manualCompleteTask');
+  const result = await fn({ taskId });
+  return result.data;
+}
+
+// ============================================
+// Airbnb OGP Fetcher (Cloud Function版)
+// ============================================
+
+export interface AirbnbOgpResult {
+  listingId: string;
+  url: string;
+  name: string | null;
+  description: string | null;
+  image: string | null;
+  location: string | null;
+  rooms: number | null;
+  beds: number | null;
+  bathrooms: number | null;
+  guests: number | null;
+  propertyName: string | null;
+  checkoutTime: string;
+}
+
+export async function fetchAirbnbOgp(url: string): Promise<AirbnbOgpResult> {
+  const fn = httpsCallable<{ url: string }, AirbnbOgpResult>(functions, 'fetchAirbnbOgp');
+  const result = await fn({ url });
   return result.data;
 }

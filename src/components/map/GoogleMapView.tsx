@@ -15,6 +15,8 @@ interface GoogleMapViewProps {
 const createMarkerIcon = (color: string, svgContent: string, size: number = 44) => {
   const svg = `
     <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" xmlns="http://www.w3.org/2000/svg">
+      <!-- 透明な背景でクリック領域を確保 -->
+      <rect x="0" y="0" width="${size}" height="${size}" fill="transparent"/>
       <circle cx="${size/2}" cy="${size/2}" r="${size/2 - 3}" fill="${color}" stroke="${color === '#00BF00' ? '#00A000' : '#000'}" stroke-width="3"/>
       <g transform="translate(${size/4}, ${size/4}) scale(${size/48})">
         ${svgContent}
@@ -24,10 +26,12 @@ const createMarkerIcon = (color: string, svgContent: string, size: number = 44) 
   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
 };
 
-const homeIconSvg = '<path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" fill="none" stroke="white" stroke-width="2"/>';
-const sparkleIconSvg = '<path d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707" fill="none" stroke="white" stroke-width="2"/><circle cx="12" cy="12" r="4" fill="none" stroke="white" stroke-width="2"/>';
-const emergencyIconSvg = '<polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2" fill="none" stroke="white" stroke-width="2"/><line x1="12" y1="8" x2="12" y2="12" stroke="white" stroke-width="2"/><line x1="12" y1="16" x2="12.01" y2="16" stroke="white" stroke-width="2"/>';
-const clockIconSvg = '<circle cx="12" cy="12" r="10" fill="none" stroke="white" stroke-width="2"/><polyline points="12,6 12,12 16,14" fill="none" stroke="white" stroke-width="2"/>';
+// 透明な背景を追加してクリック領域を確保
+const iconBgRect = '<rect x="0" y="0" width="24" height="24" fill="transparent"/>';
+const homeIconSvg = iconBgRect + '<path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" fill="none" stroke="white" stroke-width="2"/>';
+const sparkleIconSvg = iconBgRect + '<path d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707" fill="none" stroke="white" stroke-width="2"/><circle cx="12" cy="12" r="4" fill="white" fill-opacity="0.3" stroke="white" stroke-width="2"/>';
+const emergencyIconSvg = iconBgRect + '<polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2" fill="none" stroke="white" stroke-width="2"/><line x1="12" y1="8" x2="12" y2="12" stroke="white" stroke-width="2"/><line x1="12" y1="16" x2="12.01" y2="16" stroke="white" stroke-width="2"/>';
+const clockIconSvg = iconBgRect + '<circle cx="12" cy="12" r="10" fill="white" fill-opacity="0.3" stroke="white" stroke-width="2"/><polyline points="12,6 12,12 16,14" fill="none" stroke="white" stroke-width="2"/>';
 
 export function GoogleMapView({
   tasks = [],
@@ -75,10 +79,7 @@ export function GoogleMapView({
         mapTypeControl: false,
         streetViewControl: false,
         fullscreenControl: false,
-        zoomControl: true,
-        zoomControlOptions: {
-          position: google.maps.ControlPosition.RIGHT_BOTTOM,
-        },
+        zoomControl: false,
       });
 
       mapInstanceRef.current = map;
@@ -117,13 +118,13 @@ export function GoogleMapView({
       markersRef.current = [];
       console.log('[GoogleMap] Cleared existing markers');
 
-    // タスクマーカー
+    // タスクマーカー（家アイコンを使用）
     tasks.forEach(task => {
       const rating = task.priceRating || 3;
       const isEmergency = task.is_emergency;
 
       let color = '#00BF00';
-      let icon = sparkleIconSvg;
+      let icon = homeIconSvg;  // 家アイコンに統一
       let size = 40;
 
       if (isEmergency) {

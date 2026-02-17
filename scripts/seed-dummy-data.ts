@@ -11,7 +11,7 @@ import { getFirestore, Timestamp, GeoPoint } from 'firebase-admin/firestore';
 
 // Firebase Admin初期化
 initializeApp({
-  projectId: 'mapika-96394',
+  projectId: 'mapika-487214',
 });
 
 const db = getFirestore();

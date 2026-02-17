@@ -307,7 +307,11 @@ export function HostApp() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
         <div className="text-center">
-          <div className="text-red-500 text-5xl mb-4">⚠️</div>
+          <div className="text-red-500 text-5xl mb-4">
+            <svg className="w-12 h-12 mx-auto" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+          </div>
           <h2 className="text-xl font-bold text-gray-800 mb-2">初期化エラー</h2>
           <p className="text-gray-600 mb-4">{error.message}</p>
           <button
@@ -392,7 +396,9 @@ export function HostApp() {
                   onClick={() => setActiveModal('property')}
                   className="flex flex-col items-center p-4 bg-emerald-50 rounded-lg text-emerald-600 hover:bg-emerald-100 transition-colors"
                 >
-                  <span className="text-3xl mb-2">🏠</span>
+                  <svg className="w-8 h-8 mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+                  </svg>
                   <span className="text-sm font-medium">物件を追加</span>
                 </button>
                 <button
@@ -412,7 +418,12 @@ export function HostApp() {
             >
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="font-bold text-lg">📊 清掃相場診断</p>
+                  <p className="font-bold text-lg flex items-center gap-1">
+                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                    </svg>
+                    清掃相場診断
+                  </p>
                   <p className="text-sm text-white/80">
                     AirbnbのURLを貼るだけで適正価格がわかる
                   </p>
@@ -441,7 +452,7 @@ export function HostApp() {
                         <div className="flex-1">
                           <div className="flex items-center gap-2">
                             {task.is_emergency && (
-                              <span className="text-red-500">🚨</span>
+                              <svg className="w-4 h-4 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
                             )}
                             <p className="font-medium text-gray-800 text-sm">
                               {task.propertyName || '物件'}
@@ -498,7 +509,11 @@ export function HostApp() {
               </div>
             ) : propertiesError ? (
               <div className="text-center py-12 bg-white rounded-xl">
-                <p className="text-4xl mb-4">⚠️</p>
+                <div className="text-4xl mb-4 flex justify-center">
+                  <svg className="w-10 h-10 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                  </svg>
+                </div>
                 <p className="text-red-600 mb-4">{propertiesError}</p>
                 <button
                   onClick={refreshProperties}
@@ -509,7 +524,11 @@ export function HostApp() {
               </div>
             ) : properties.length === 0 ? (
               <div className="text-center py-12 bg-white rounded-xl">
-                <p className="text-4xl mb-4">🏠</p>
+                <div className="text-4xl mb-4 flex justify-center">
+                  <svg className="w-10 h-10 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+                  </svg>
+                </div>
                 <p className="text-gray-500 mb-4">物件を登録しましょう</p>
                 <button
                   onClick={() => setActiveModal('property')}
@@ -585,7 +604,7 @@ export function HostApp() {
                     <div className="flex justify-between items-start mb-2">
                       <div>
                         <div className="flex items-center gap-2">
-                          {task.is_emergency && <span>🚨</span>}
+                          {task.is_emergency && <svg className="w-4 h-4 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>}
                           <h3 className="font-bold text-gray-800">{task.propertyName || '物件'}</h3>
                         </div>
                         <p className="text-sm text-gray-500">
@@ -669,23 +688,43 @@ export function HostApp() {
       {/* Bottom Navigation */}
       <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 px-4 py-2 safe-bottom">
         <div className="flex justify-around">
-          {[
-            { id: 'home', icon: '🏠', label: 'ホーム' },
-            { id: 'properties', icon: '🏢', label: '物件' },
-            { id: 'tasks', icon: '📋', label: 'タスク' },
-            { id: 'settings', icon: '⚙️', label: '設定' },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as TabType)}
-              className={`flex flex-col items-center py-2 px-4 ${
-                activeTab === tab.id ? 'text-emerald-500' : 'text-gray-400'
-              }`}
-            >
-              <span className="text-2xl">{tab.icon}</span>
-              <span className="text-xs mt-1">{tab.label}</span>
-            </button>
-          ))}
+          <button
+            onClick={() => setActiveTab('home')}
+            className={`flex flex-col items-center py-2 px-4 ${activeTab === 'home' ? 'text-emerald-500' : 'text-gray-400'}`}
+          >
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+            </svg>
+            <span className="text-xs mt-1">ホーム</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('properties')}
+            className={`flex flex-col items-center py-2 px-4 ${activeTab === 'properties' ? 'text-emerald-500' : 'text-gray-400'}`}
+          >
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+            </svg>
+            <span className="text-xs mt-1">物件</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('tasks')}
+            className={`flex flex-col items-center py-2 px-4 ${activeTab === 'tasks' ? 'text-emerald-500' : 'text-gray-400'}`}
+          >
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+            </svg>
+            <span className="text-xs mt-1">タスク</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('settings')}
+            className={`flex flex-col items-center py-2 px-4 ${activeTab === 'settings' ? 'text-emerald-500' : 'text-gray-400'}`}
+          >
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+              <path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+            <span className="text-xs mt-1">設定</span>
+          </button>
         </div>
       </nav>
 

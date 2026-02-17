@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react';
-import { startCleaning, startCleaningWithCredit, calculateCreditUsage, type IssueAnalysis } from '@/lib/functions';
+import { startCleaning, type IssueAnalysis } from '@/lib/functions';
 import { IssueReporter } from './IssueReporter';
 import { CleaningCompletionFlow } from './CleaningCompletionFlow';
 import { EntrancePhotoCapture } from './EntrancePhotoCapture';
@@ -7,23 +7,28 @@ import type { TaskForMap, CleaningChecklist, ChecklistCategory } from '@/types';
 import type { PropertySizeType } from '@/lib/photoRequirements';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { SectionIcon } from '@/components/icons/SectionIcons';
 
 interface TaskWorkflowProps {
   task: TaskForMap;
   crewId: string;
   propertyName: string;
+  propertyPhotoUrl?: string;
   propertySizeType?: PropertySizeType;
+  existingIssueCount?: number; // 既に報告済みの件数
   onClose: () => void;
   onComplete: () => void;
 }
 
-type WorkflowStep = 'not_started' | 'photo_required' | 'credit_selection' | 'starting' | 'in_progress' | 'reporting_issue' | 'completing';
+type WorkflowStep = 'not_started' | 'photo_required' | 'starting' | 'in_progress' | 'reporting_issue' | 'completing';
 
 export function TaskWorkflow({
   task,
   crewId,
   propertyName,
+  propertyPhotoUrl,
   propertySizeType = '2LDK', // デフォルト
+  existingIssueCount = 0,
   onClose,
   onComplete,
 }: TaskWorkflowProps) {
@@ -35,12 +40,6 @@ export function TaskWorkflow({
   const [reportedIssues, setReportedIssues] = useState<IssueAnalysis[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [entrancePhotoUrl, setEntrancePhotoUrl] = useState<string | null>(null);
-
-  // クレジット関連
-  const [creditBalance, setCreditBalance] = useState(0);
-  const [maxUsableCredit, setMaxUsableCredit] = useState(0);
-  const [creditToUse, setCreditToUse] = useState(0);
-  const [loadingCredit, setLoadingCredit] = useState(false);
 
   // チェックリスト関連
   const cleaningChecklist: CleaningChecklist | null = task.cleaningChecklist || null;
@@ -88,45 +87,25 @@ export function TaskWorkflow({
     };
   }, [cleaningChecklist, completedChecklistItems]);
 
-  // クレジット情報を取得
-  const loadCreditInfo = async () => {
-    setLoadingCredit(true);
-    try {
-      const result = await calculateCreditUsage(task.id);
-      setCreditBalance(result.creditBalance);
-      setMaxUsableCredit(result.usableAmount);
-      setCreditToUse(result.usableAmount); // デフォルトで最大額を使用
-    } catch (err) {
-      console.error('Failed to load credit info:', err);
-      setCreditBalance(0);
-      setMaxUsableCredit(0);
-    } finally {
-      setLoadingCredit(false);
-    }
-  };
-
   // 玄関写真アップロード画面へ遷移
   const handleProceedToPhoto = () => {
     setStep('photo_required');
   };
 
-  // 玄関写真アップロード完了
-  const handleEntrancePhotoUploaded = async (photoUrl: string) => {
+  // 玄関写真アップロード完了（自動で次に進まない）
+  const handleEntrancePhotoUploaded = (photoUrl: string) => {
     setEntrancePhotoUrl(photoUrl);
-    // クレジット情報を取得してから次のステップへ
-    await loadCreditInfo();
-    setStep('credit_selection');
+    // 次に進まず、ユーザーが「清掃を開始する」ボタンをタップするまで待機
   };
 
-  // クレジット選択をスキップして開始
-  const handleSkipCredit = () => {
-    setCreditToUse(0);
-    handleStartCleaningInternal();
-  };
-
-  // クレジットを使用して開始
-  const handleStartWithCredit = () => {
-    handleStartCleaningInternal();
+  // 清掃を開始するボタンがタップされた時（クレジット選択をスキップして直接開始）
+  const handleProceedToStart = async () => {
+    if (!entrancePhotoUrl) {
+      setError('玄関の写真を撮影してください');
+      return;
+    }
+    // クレジット選択をスキップして直接清掃開始
+    await handleStartCleaningInternal();
   };
 
   // 清掃開始（内部処理）
@@ -154,14 +133,9 @@ export function TaskWorkflow({
         // 位置情報取得失敗は無視
       }
 
-      // クレジット使用の場合は別の関数を呼ぶ
-      if (creditToUse > 0) {
-        const result = await startCleaningWithCredit(task.id, crewId, creditToUse, location, entrancePhotoUrl);
-        setStartedAt(result.startedAt);
-      } else {
-        const result = await startCleaning(task.id, crewId, location, entrancePhotoUrl);
-        setStartedAt(result.startedAt);
-      }
+      // 清掃開始APIを呼び出し
+      const result = await startCleaning(task.id, crewId, location, entrancePhotoUrl);
+      setStartedAt(result.startedAt);
       setStep('in_progress');
     } catch (err) {
       console.error('Failed to start cleaning:', err);
@@ -170,9 +144,6 @@ export function TaskWorkflow({
       setIsStarting(false);
     }
   };
-
-  // 旧関数（互換性のため残す）
-  const handleStartCleaning = handleStartCleaningInternal;
 
   // 問題報告完了
   const handleIssueReported = (issues: IssueAnalysis[]) => {
@@ -188,24 +159,40 @@ export function TaskWorkflow({
   // 開始前画面（写真撮影への誘導）
   if (step === 'not_started') {
     return (
-      <div className="fixed inset-0 bg-black/90 z-50 flex flex-col">
-        <header className="bg-white px-4 py-3 flex items-center justify-between">
-          <button onClick={onClose} className="text-gray-500 text-lg">
+      <div className="fixed inset-0 z-[9999] flex flex-col bg-gray-50">
+        {/* ヘッダー */}
+        <header className="bg-white shadow-sm px-4 py-3 flex items-center justify-between shrink-0">
+          <button onClick={onClose} className="text-gray-600 text-lg font-medium">
             ← 戻る
           </button>
-          <h1 className="font-bold text-gray-800">清掃を開始</h1>
-          <div className="w-12" />
+          <h1 className="font-bold text-gray-800">清掃開始</h1>
+          <div className="w-16" />
         </header>
 
-        <div className="flex-1 flex flex-col items-center justify-center p-6">
-          {/* 物件情報 */}
-          <div className="bg-white rounded-2xl p-6 w-full max-w-sm text-center mb-6">
-            <svg className="w-16 h-16 mx-auto mb-4 text-gray-700" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-              <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>
-            </svg>
+        {/* スクロール可能なコンテンツエリア */}
+        <div
+          className="flex-1 overflow-y-scroll p-6 pb-12"
+          style={{ WebkitOverflowScrolling: 'touch' }}
+        >
+          <div className="flex flex-col items-center max-w-sm mx-auto">
+          {/* 物件情報カード */}
+          <div className="bg-white rounded-2xl p-6 w-full text-center mb-6">
+            {propertyPhotoUrl ? (
+              <img
+                src={propertyPhotoUrl}
+                alt={propertyName}
+                className="w-20 h-20 mx-auto mb-4 rounded-xl object-cover"
+              />
+            ) : (
+              <div className="w-20 h-20 mx-auto mb-4 rounded-xl bg-gray-100 flex items-center justify-center">
+                <svg className="w-10 h-10 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>
+                </svg>
+              </div>
+            )}
             <h2 className="text-xl font-bold text-gray-800">{propertyName}</h2>
             <p className="text-gray-500 mt-2">
-              チェックアウト: {task.checkoutTime}
+              清掃開始: {task.cleaningStartTime || task.checkoutTime}
             </p>
             <p className="text-2xl font-bold text-emerald-600 mt-4">
               ¥{task.pricing.amount.toLocaleString()}
@@ -213,7 +200,7 @@ export function TaskWorkflow({
           </div>
 
           {/* 写真撮影への誘導 */}
-          <div className="w-full max-w-sm bg-blue-50 border-2 border-blue-200 rounded-2xl p-4 mb-6">
+          <div className="w-full bg-blue-50 border-2 border-blue-200 rounded-2xl p-4 mb-6">
             <div className="flex items-center gap-3 mb-3">
               <div className="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center flex-shrink-0">
                 <svg className="w-5 h-5 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -236,7 +223,7 @@ export function TaskWorkflow({
           {/* 写真撮影へ進むボタン */}
           <button
             onClick={handleProceedToPhoto}
-            className="w-full max-w-sm py-6 rounded-2xl font-bold text-xl text-white transition-all active:scale-95 shadow-xl bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700"
+            className="w-full py-6 rounded-2xl font-bold text-xl text-white transition-all active:scale-95 shadow-xl bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700"
           >
             <span className="flex items-center justify-center gap-2">
               <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -247,9 +234,10 @@ export function TaskWorkflow({
             </span>
           </button>
 
-          <p className="text-white/60 text-sm mt-4 text-center">
+          <p className="text-gray-500 text-sm mt-4 text-center">
             写真撮影後に清掃を開始できます
           </p>
+          </div>
         </div>
       </div>
     );
@@ -258,27 +246,38 @@ export function TaskWorkflow({
   // 写真撮影画面
   if (step === 'photo_required' || step === 'starting') {
     return (
-      <div className="fixed inset-0 bg-black/90 z-50 flex flex-col">
-        <header className="bg-white px-4 py-3 flex items-center justify-between">
-          <button onClick={() => setStep('not_started')} className="text-gray-500 text-lg">
+      <div className="fixed inset-0 bg-gray-50 z-[9999] flex flex-col">
+        <header className="bg-white shadow-sm px-4 py-3 flex items-center justify-between shrink-0">
+          <button onClick={() => setStep('not_started')} className="text-gray-600 text-lg font-medium">
             ← 戻る
           </button>
           <h1 className="font-bold text-gray-800">玄関写真の撮影</h1>
-          <div className="w-12" />
+          <div className="w-16" />
         </header>
 
-        <div className="flex-1 overflow-y-auto p-6">
+        <div
+          className="flex-1 overflow-y-scroll p-6 pb-32"
+          style={{ WebkitOverflowScrolling: 'touch' }}
+        >
           <div className="max-w-sm mx-auto">
             {/* 物件情報（コンパクト） */}
             <div className="bg-white rounded-xl p-3 mb-6 flex items-center gap-3">
-              <div className="w-10 h-10 bg-emerald-100 rounded-full flex items-center justify-center flex-shrink-0">
-                <svg className="w-5 h-5 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>
-                </svg>
-              </div>
+              {propertyPhotoUrl ? (
+                <img
+                  src={propertyPhotoUrl}
+                  alt={propertyName}
+                  className="w-12 h-12 rounded-lg object-cover flex-shrink-0"
+                />
+              ) : (
+                <div className="w-12 h-12 bg-emerald-100 rounded-lg flex items-center justify-center flex-shrink-0">
+                  <svg className="w-6 h-6 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>
+                  </svg>
+                </div>
+              )}
               <div className="flex-1">
                 <p className="font-bold text-gray-800">{propertyName}</p>
-                <p className="text-sm text-gray-500">{task.checkoutTime} チェックアウト</p>
+                <p className="text-sm text-gray-500">清掃開始 {task.cleaningStartTime || task.checkoutTime}</p>
               </div>
               <p className="font-bold text-emerald-600">¥{task.pricing.amount.toLocaleString()}</p>
             </div>
@@ -293,7 +292,7 @@ export function TaskWorkflow({
             {/* 清掃開始ボタン（写真アップロード後に有効化） */}
             <div className="mt-6">
               <button
-                onClick={handleStartCleaning}
+                onClick={handleProceedToStart}
                 disabled={!entrancePhotoUrl || isStarting}
                 className={`
                   w-full py-5 rounded-2xl font-bold text-xl text-white
@@ -310,7 +309,7 @@ export function TaskWorkflow({
                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                     </svg>
-                    清掃を開始しています...
+                    開始しています...
                   </span>
                 ) : entrancePhotoUrl ? (
                   <span className="flex items-center justify-center gap-2">
@@ -332,14 +331,14 @@ export function TaskWorkflow({
               </button>
 
               {!entrancePhotoUrl && (
-                <p className="text-center text-white/60 text-sm mt-3">
+                <p className="text-center text-gray-500 text-sm mt-3">
                   上のカメラボタンをタップして写真を撮影
                 </p>
               )}
             </div>
 
             {error && (
-              <div className="mt-4 bg-red-500/20 border border-red-500/50 rounded-lg p-3 text-red-200 text-sm">
+              <div className="mt-4 bg-red-50 border border-red-200 rounded-lg p-3 text-red-700 text-sm">
                 {error}
               </div>
             )}
@@ -349,150 +348,17 @@ export function TaskWorkflow({
     );
   }
 
-  // クレジット選択画面
-  if (step === 'credit_selection') {
-    const platformFee = Math.round(task.pricing.amount * 0.20);
-    const normalPayout = task.pricing.amount - platformFee;
-    const payoutWithCredit = normalPayout + creditToUse;
-
-    return (
-      <div className="fixed inset-0 bg-black/90 z-50 flex flex-col">
-        <header className="bg-white px-4 py-3 flex items-center justify-between">
-          <button onClick={() => setStep('photo_required')} className="text-gray-500 text-lg">
-            ← 戻る
-          </button>
-          <h1 className="font-bold text-gray-800">クレジットを使用</h1>
-          <div className="w-12" />
-        </header>
-
-        <div className="flex-1 overflow-y-auto p-6">
-          <div className="max-w-sm mx-auto">
-            {loadingCredit ? (
-              <div className="flex items-center justify-center py-12">
-                <svg className="animate-spin w-8 h-8 text-emerald-400" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
-              </div>
-            ) : (
-              <>
-                {/* クレジット残高 */}
-                <div className="bg-gradient-to-r from-emerald-500 to-emerald-600 rounded-xl p-4 text-white mb-6">
-                  <p className="text-emerald-100 text-sm">クレジット残高</p>
-                  <p className="text-3xl font-bold">¥{creditBalance.toLocaleString()}</p>
-                </div>
-
-                {maxUsableCredit > 0 ? (
-                  <>
-                    {/* クレジット使用スライダー */}
-                    <div className="bg-white rounded-xl p-4 mb-6">
-                      <div className="flex items-center justify-between mb-3">
-                        <p className="font-medium text-gray-800">使用するクレジット</p>
-                        <p className="text-lg font-bold text-emerald-600">¥{creditToUse.toLocaleString()}</p>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={maxUsableCredit}
-                        step={100}
-                        value={creditToUse}
-                        onChange={(e) => setCreditToUse(Number(e.target.value))}
-                        className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-emerald-500"
-                      />
-                      <div className="flex justify-between text-xs text-gray-500 mt-1">
-                        <span>¥0</span>
-                        <span>最大 ¥{maxUsableCredit.toLocaleString()}</span>
-                      </div>
-                      <p className="text-xs text-gray-400 mt-2">
-                        ※ 仕事価格の10%まで使用可能
-                      </p>
-                    </div>
-
-                    {/* 報酬シミュレーション */}
-                    <div className="bg-white rounded-xl p-4 mb-6">
-                      <p className="font-medium text-gray-800 mb-3">報酬シミュレーション</p>
-                      <div className="space-y-2 text-sm">
-                        <div className="flex justify-between">
-                          <span className="text-gray-600">仕事価格</span>
-                          <span className="font-medium">¥{task.pricing.amount.toLocaleString()}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-gray-600">手数料 (20%)</span>
-                          <span className="text-red-500">-¥{platformFee.toLocaleString()}</span>
-                        </div>
-                        {creditToUse > 0 && (
-                          <div className="flex justify-between">
-                            <span className="text-emerald-600">クレジット適用</span>
-                            <span className="text-emerald-600 font-medium">+¥{creditToUse.toLocaleString()}</span>
-                          </div>
-                        )}
-                        <div className="border-t pt-2 flex justify-between">
-                          <span className="font-bold text-gray-800">受取額</span>
-                          <span className="font-bold text-2xl text-emerald-600">¥{payoutWithCredit.toLocaleString()}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* ボタン */}
-                    <button
-                      onClick={handleStartWithCredit}
-                      disabled={isStarting}
-                      className="w-full py-4 bg-gradient-to-r from-emerald-500 to-emerald-600 text-white rounded-xl font-bold text-lg shadow-lg active:scale-95 transition-all disabled:opacity-50"
-                    >
-                      {isStarting ? '開始しています...' : creditToUse > 0 ? `クレジットを使用して開始` : '清掃を開始する'}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    {/* クレジットなしの場合 */}
-                    <div className="bg-white rounded-xl p-4 mb-6">
-                      <p className="text-gray-600 text-center">
-                        現在使用可能なクレジットはありません
-                      </p>
-                      <p className="text-sm text-gray-400 text-center mt-2">
-                        友達を紹介すると¥2,000のクレジットがもらえます！
-                      </p>
-                    </div>
-
-                    {/* 報酬表示 */}
-                    <div className="bg-white rounded-xl p-4 mb-6">
-                      <div className="flex justify-between items-center">
-                        <span className="text-gray-600">受取額</span>
-                        <span className="font-bold text-2xl text-emerald-600">¥{normalPayout.toLocaleString()}</span>
-                      </div>
-                    </div>
-
-                    <button
-                      onClick={handleSkipCredit}
-                      disabled={isStarting}
-                      className="w-full py-4 bg-gradient-to-r from-emerald-500 to-emerald-600 text-white rounded-xl font-bold text-lg shadow-lg active:scale-95 transition-all disabled:opacity-50"
-                    >
-                      {isStarting ? '開始しています...' : '清掃を開始する'}
-                    </button>
-                  </>
-                )}
-
-                {error && (
-                  <div className="mt-4 bg-red-500/20 border border-red-500/50 rounded-lg p-3 text-red-200 text-sm">
-                    {error}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   // 問題報告画面
   if (step === 'reporting_issue') {
+    // 既存の報告数 + このセッションで報告した数
+    const totalReportedCount = existingIssueCount + reportedIssues.length;
     return (
       <IssueReporter
         taskId={task.id}
         crewId={crewId}
         onClose={() => setStep('in_progress')}
         onReported={handleIssueReported}
+        existingIssueCount={totalReportedCount}
       />
     );
   }
@@ -513,13 +379,13 @@ export function TaskWorkflow({
 
   // 作業中画面
   return (
-    <div className="fixed inset-0 bg-gray-50 z-50 flex flex-col">
-      <header className="bg-white shadow-sm px-4 py-3 flex items-center justify-between">
-        <button onClick={onClose} className="text-gray-500 text-lg">
-          ← 一覧へ
+    <div className="fixed inset-0 bg-gray-50 z-[9999] flex flex-col">
+      <header className="bg-white shadow-sm px-4 py-3 flex items-center justify-between shrink-0">
+        <button onClick={onClose} className="text-gray-600 text-lg font-medium">
+          ← 戻る
         </button>
-        <h1 className="font-bold text-gray-800">作業中</h1>
-        <div className="w-12" />
+        <h1 className="font-bold text-gray-800">清掃作業</h1>
+        <div className="w-16" />
       </header>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
@@ -597,13 +463,13 @@ export function TaskWorkflow({
                   const items = cleaningChecklist[category]?.filter((item) => item.enabled) || [];
                   if (items.length === 0) return null;
 
-                  const categoryLabels: Record<ChecklistCategory, string> = {
-                    garbage: '🗑️ ゴミ・廃棄物',
-                    supplies: '🧴 消耗品補充',
-                    appliances: '⚡ 設備確認',
-                    security: '🔒 戸締り',
-                    linen: '🛏️ リネン',
-                    other: '📋 その他',
+                  const categoryLabels: Record<ChecklistCategory, { label: string; sectionId: 'garbage' | 'supplies' | 'appliances' | 'security' | 'linen' | 'other' }> = {
+                    garbage: { label: 'ゴミ・廃棄物', sectionId: 'garbage' },
+                    supplies: { label: '消耗品補充', sectionId: 'supplies' },
+                    appliances: { label: '設備確認', sectionId: 'appliances' },
+                    security: { label: '戸締り', sectionId: 'security' },
+                    linen: { label: 'リネン', sectionId: 'linen' },
+                    other: { label: 'その他', sectionId: 'other' },
                   };
 
                   const categoryCompleted = items.filter(item => completedChecklistItems.includes(item.id)).length;
@@ -612,7 +478,10 @@ export function TaskWorkflow({
                   return (
                     <div key={category} className={`rounded-lg border ${isAllComplete ? 'border-emerald-200 bg-emerald-50' : 'border-gray-200'}`}>
                       <div className="px-3 py-2 border-b border-gray-100 flex items-center justify-between">
-                        <span className="font-medium text-sm text-gray-700">{categoryLabels[category]}</span>
+                        <span className="font-medium text-sm text-gray-700 flex items-center gap-1.5">
+                          <SectionIcon section={categoryLabels[category].sectionId} className="w-4 h-4" />
+                          {categoryLabels[category].label}
+                        </span>
                         <span className={`text-xs ${isAllComplete ? 'text-emerald-600' : 'text-gray-500'}`}>
                           {categoryCompleted}/{items.length}
                         </span>
@@ -688,18 +557,22 @@ export function TaskWorkflow({
           {/* 問題報告ボタン */}
           <button
             onClick={() => setStep('reporting_issue')}
-            className="w-full py-4 bg-yellow-500 text-white font-bold rounded-xl flex items-center justify-center gap-2 hover:bg-yellow-600 transition-colors"
+            className="w-full py-4 bg-yellow-500 text-white font-bold rounded-xl flex items-center justify-center gap-3 hover:bg-yellow-600 transition-colors"
           >
-            <span className="text-xl">⚠️</span>
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
             問題箇所を報告する
           </button>
 
           {/* 清掃完了ボタン */}
           <button
             onClick={() => setStep('completing')}
-            className="w-full py-4 bg-emerald-500 text-white font-bold rounded-xl flex items-center justify-center gap-2 hover:bg-emerald-600 transition-colors"
+            className="w-full py-4 bg-blue-500 text-white font-bold rounded-xl flex items-center justify-center gap-3 hover:bg-blue-600 transition-colors"
           >
-            <span className="text-xl">✅</span>
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
             清掃完了レポートを作成
           </button>
         </div>

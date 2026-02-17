@@ -6,7 +6,7 @@
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 
-initializeApp({ projectId: 'mapika-96394' });
+initializeApp({ projectId: 'mapika-487214' });
 const db = getFirestore();
 
 async function updateCrewProfiles() {

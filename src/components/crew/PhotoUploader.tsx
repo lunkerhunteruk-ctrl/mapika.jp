@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback } from 'react';
 import { uploadResizedImage } from '@/lib/storage';
+import { SectionIcon } from '@/components/icons/SectionIcons';
 
 interface PhotoUploaderProps {
   onPhotosChange: (photos: PhotoItem[]) => void;
@@ -26,7 +27,7 @@ const PHOTO_CATEGORIES = [
   {
     id: 'bathroom' as const,
     label: 'トイレ・水回り',
-    icon: '🚿',
+    sectionId: 'bathroom' as const,
     color: 'blue',
     required: 3,
     description: 'トイレ、洗面台、浴室',
@@ -34,7 +35,7 @@ const PHOTO_CATEGORIES = [
   {
     id: 'bed' as const,
     label: 'ベッドメイキング',
-    icon: '🛏️',
+    sectionId: 'bedroom' as const,
     color: 'purple',
     required: 3,
     description: 'シーツ、枕、布団の仕上がり',
@@ -42,7 +43,7 @@ const PHOTO_CATEGORIES = [
   {
     id: 'kitchen_living' as const,
     label: 'キッチン・リビング',
-    icon: '🍳',
+    sectionId: 'kitchen' as const,
     color: 'emerald',
     required: 5,
     description: 'キッチン、ダイニング、リビング',
@@ -50,7 +51,7 @@ const PHOTO_CATEGORIES = [
   {
     id: 'amenity' as const,
     label: 'アメニティ',
-    icon: '🧴',
+    sectionId: 'amenity' as const,
     color: 'cyan',
     required: 3,
     description: 'タオル、シャンプー、消耗品の補充',
@@ -58,7 +59,7 @@ const PHOTO_CATEGORIES = [
   {
     id: 'issue' as const,
     label: '問題・特記事項',
-    icon: '⚠️',
+    sectionId: 'issue' as const,
     color: 'yellow',
     required: 0,
     description: '破損・汚れなど（任意）',
@@ -351,8 +352,9 @@ export function PhotoUploader({
             const isComplete = count >= cat.required;
             return (
               <div key={cat.id} className="flex items-center justify-between">
-                <span className="text-sm text-gray-600">
-                  {cat.icon} {cat.label}
+                <span className="text-sm text-gray-600 flex items-center gap-1">
+                  <SectionIcon section={cat.sectionId} className="w-4 h-4" />
+                  {cat.label}
                 </span>
                 <span className={`text-sm font-bold ${isComplete ? 'text-emerald-600' : 'text-red-500'}`}>
                   {isComplete ? '✓' : ''} {count} / {cat.required}枚
@@ -377,8 +379,9 @@ export function PhotoUploader({
               className={`py-3 px-3 rounded-xl text-sm font-medium transition-all border-2 ${getColorClasses(cat, isActive)}`}
             >
               <div className="flex items-center justify-between">
-                <span>
-                  {cat.icon} {cat.label}
+                <span className="flex items-center gap-1">
+                  <SectionIcon section={cat.sectionId} className="w-4 h-4" />
+                  {cat.label}
                 </span>
                 <span className={`px-2 py-0.5 rounded-full text-xs ${status === 'complete' ? 'bg-white/30' : 'bg-white'}`}>
                   {count}{cat.required > 0 ? `/${cat.required}` : ''}
@@ -455,8 +458,9 @@ export function PhotoUploader({
         return (
           <div key={cat.id} className="bg-white rounded-xl p-4 shadow-sm">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="text-sm font-bold text-gray-700">
-                {cat.icon} {cat.label}
+              <h3 className="text-sm font-bold text-gray-700 flex items-center gap-1">
+                <SectionIcon section={cat.sectionId} className="w-4 h-4" />
+                {cat.label}
               </h3>
               <span
                 className={`text-xs font-bold px-2 py-1 rounded-full ${
@@ -526,8 +530,9 @@ export function PhotoUploader({
                   const remaining = cat.required - count;
                   if (remaining <= 0) return null;
                   return (
-                    <p key={cat.id}>
-                      {cat.icon} {cat.label}: あと{remaining}枚必要
+                    <p key={cat.id} className="flex items-center gap-1">
+                      <SectionIcon section={cat.sectionId} className="w-4 h-4" />
+                      {cat.label}: あと{remaining}枚必要
                     </p>
                   );
                 })}

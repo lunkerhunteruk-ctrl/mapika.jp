@@ -1,14 +1,16 @@
 import { useState } from 'react';
 import { Drawer } from './ui/Drawer';
 import { PRICING_MODEL_LABELS, TASK_STATUS_LABELS } from '@/lib/constants';
-import { cancelTask, matchTask, createStripeAccount, createStripeAccountLink } from '@/lib/functions';
+import { cancelTask, matchTask, createStripeAccount, createStripeAccountLink, manualCompleteTask, type CancellationReason } from '@/lib/functions';
 import {
   PriceRatingCard,
   type PriceRatingLevel,
+  getPriceRatingFromAmount,
 } from './crew/PriceRating';
 import { ReviewModal } from './review/ReviewModal';
+import { CancelTaskModal } from './CancelTaskModal';
 import type { TaskForMap, PropertyPhoto, CleaningPhoto, AIAnalysisResult, IssueReport } from '@/types';
-import { GRACE_PERIOD_MS, PLATFORM_FEE_RATE } from '@/types/schema';
+import { PLATFORM_FEE_RATE } from '@/types/schema';
 
 interface PropertyInfo {
   name: string;
@@ -28,10 +30,14 @@ interface TaskDetailDrawerProps {
   onRefresh?: () => void;
   onStartWork?: (task: TaskForMap) => void;
   onLocationClick?: () => void;
+  onDelete?: (taskId: string) => void;
+  onOpenChat?: (taskId: string) => void;
   // Phase 5: Photo report and AI evaluation
   cleaningPhotos?: CleaningPhoto[];
   aiAnalysis?: AIAnalysisResult | null;
   issueReports?: IssueReport[];
+  // Report only mode - hide property details
+  reportOnly?: boolean;
 }
 
 export function TaskDetailDrawer({
@@ -46,17 +52,22 @@ export function TaskDetailDrawer({
   onRefresh,
   onStartWork,
   onLocationClick,
+  onDelete,
+  onOpenChat,
   cleaningPhotos = [],
   aiAnalysis,
   issueReports = [],
+  reportOnly = false,
 }: TaskDetailDrawerProps) {
   const [isProcessing, setIsProcessing] = useState(false);
-  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
-  const [cancelReason, setCancelReason] = useState('');
+  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
   const [showStripeOnboarding, setShowStripeOnboarding] = useState(false);
   const [isStartingStripe, setIsStartingStripe] = useState(false);
   const [showReviewModal, setShowReviewModal] = useState(false);
+  const [showCrewReviewModal, setShowCrewReviewModal] = useState(false); // クルー→ホスト評価用
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
 
   if (!task) return null;
 
@@ -68,27 +79,6 @@ export function TaskDetailDrawer({
       day: 'numeric',
       weekday: 'short',
     });
-  };
-
-  // Grace Period内かどうかを計算
-  const isWithinGracePeriod = () => {
-    if (!task.matchedAt) return true;
-    const matchedTime = task.matchedAt.seconds * 1000;
-    const now = Date.now();
-    return now - matchedTime < GRACE_PERIOD_MS;
-  };
-
-  // 残りGrace Period時間を計算（分:秒）
-  const getRemainingGracePeriod = (): { minutes: number; seconds: number } | null => {
-    if (!task.matchedAt) return null;
-    const matchedTime = task.matchedAt.seconds * 1000;
-    const elapsed = Date.now() - matchedTime;
-    const remaining = GRACE_PERIOD_MS - elapsed;
-    if (remaining <= 0) return null;
-    return {
-      minutes: Math.floor(remaining / 60000),
-      seconds: Math.floor((remaining % 60000) / 1000),
-    };
   };
 
   // Crewの受取額を計算
@@ -113,9 +103,9 @@ export function TaskDetailDrawer({
 
       alert('✅ 案件に応募しました！清掃日時になったら作業を開始してください。');
       onClose();
-      if (onApply) {
-        onApply(task.id);
-      }
+      // Note: onApply is NOT called here to avoid double matchTask call
+      // UnifiedApp's handleApplyToTask also calls matchTask, causing duplicate requests
+      // The task list will be refreshed via onSnapshot listener
       onRefresh?.();
     } catch (error: any) {
       console.error('[Match] Failed:', error);
@@ -126,32 +116,39 @@ export function TaskDetailDrawer({
     }
   };
 
-  const handleCancel = async () => {
+  const handleCancel = async (
+    reason: CancellationReason,
+    reasonText?: string,
+    evidencePhotos?: string[]
+  ) => {
     if (!currentUserId) return;
 
-    setIsProcessing(true);
-    try {
-      const result = await cancelTask(
-        task.id,
-        cancelReason || 'キャンセル',
-        userRole === 'crew' ? 'crew' : 'host'
-      );
+    const result = await cancelTask(
+      task.id,
+      reason,
+      userRole === 'crew' ? 'crew' : 'host',
+      reasonText,
+      evidencePhotos
+    );
 
-      if (result.penaltyApplied) {
-        alert('キャンセルしました。\n\n⚠️ ペナルティが適用されました\n・評価が0.5下がりました\n・キャンセル回数が1増えました\n\n今後はできるだけ10分以内にキャンセルするか、責任を持って清掃を完了しましょう。');
+    // 結果に応じたメッセージ表示
+    let message = 'キャンセルしました。';
+
+    if (result.compensationAmount > 0) {
+      if (userRole === 'crew') {
+        message += `\n\n💰 出動手当 ¥${result.compensationAmount.toLocaleString()} が支給されます。`;
       } else {
-        alert('キャンセルしました。\nペナルティは適用されていません。');
+        message += `\n\n💰 クルーへの補償金 ¥${result.compensationAmount.toLocaleString()} が支払われます。`;
       }
-
-      setShowCancelConfirm(false);
-      onClose();
-      onRefresh?.();
-    } catch (error) {
-      console.error('Cancel failed:', error);
-      alert('キャンセルに失敗しました。もう一度お試しください。');
-    } finally {
-      setIsProcessing(false);
     }
+
+    if (result.penaltyApplied) {
+      message += '\n\n⚠️ ペナルティが適用されました\n・評価が0.5下がりました\n・キャンセル回数が1増えました';
+    }
+
+    alert(message);
+    onClose();
+    onRefresh?.();
   };
 
   const isAssignedCrew = task.assignedCrewId === currentUserId;
@@ -162,10 +159,11 @@ export function TaskDetailDrawer({
     <Drawer
       isOpen={isOpen}
       onClose={onClose}
+      title={reportOnly ? '清掃レポート' : undefined}
     >
       <div className="space-y-4">
-        {/* Property Photos Gallery */}
-        {property?.photos && property.photos.length > 0 && (
+        {/* Property Photos Gallery - Hide in report only mode */}
+        {!reportOnly && property?.photos && property.photos.length > 0 && (
           <div className="relative">
             {/* Main Photo */}
             <div className="aspect-square bg-gray-100 overflow-hidden">
@@ -216,8 +214,8 @@ export function TaskDetailDrawer({
           </div>
         )}
 
-        {/* Property Name */}
-        {property && (
+        {/* Property Name - Hide in report only mode */}
+        {!reportOnly && property && (
           <div className="px-4 pt-2">
             <h2 className="text-xl font-bold text-gray-800">{property.name}</h2>
             {property.rooms && (
@@ -227,8 +225,8 @@ export function TaskDetailDrawer({
         )}
 
         <div className="px-4 pb-32 space-y-4">
-        {/* Emergency Badge */}
-        {task.is_emergency && (
+        {/* Emergency Badge - Hide in report only mode */}
+        {!reportOnly && task.is_emergency && (
           <div className="bg-red-50 border border-red-200 rounded-lg p-3 flex items-center gap-2 animate-pulse">
             <svg className="w-6 h-6 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
             <div>
@@ -238,8 +236,8 @@ export function TaskDetailDrawer({
           </div>
         )}
 
-        {/* Reposted Badge */}
-        {task.repostedCount > 0 && (
+        {/* Reposted Badge - Host only, hide in report only mode */}
+        {!reportOnly && userRole === 'host' && task.repostedCount > 0 && (
           <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 flex items-center gap-2">
             <svg className="w-5 h-5 text-yellow-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
             <div>
@@ -251,8 +249,8 @@ export function TaskDetailDrawer({
           </div>
         )}
 
-        {/* Camera Required Badge */}
-        {task.requires_photo_report && (
+        {/* Camera Required Badge - Hide in report only mode */}
+        {!reportOnly && task.requires_photo_report && (
           <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 flex items-center gap-2">
             <svg className="w-5 h-5 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
@@ -267,34 +265,62 @@ export function TaskDetailDrawer({
           </div>
         )}
 
-        {/* Price Section */}
-        <div className="bg-gradient-to-r from-emerald-500 to-emerald-600 rounded-xl p-4 text-white">
-          <p className="text-sm opacity-80">報酬</p>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-bold">
-              ¥{task.pricing.amount.toLocaleString()}
-            </span>
-            <span className="text-sm opacity-80">
-              ({PRICING_MODEL_LABELS[task.pricing.model] || task.pricing.model})
-            </span>
-          </div>
-          {userRole === 'crew' && (
-            <div className="mt-2 pt-2 border-t border-white/20">
-              <p className="text-sm opacity-80">
-                あなたの受取額: <span className="font-bold">¥{crewPayout.toLocaleString()}</span>
-                <span className="text-xs ml-1">(手数料20%)</span>
-              </p>
-            </div>
-          )}
-          {task.pricing.estimated_hours && task.pricing.estimated_hours > 0 && (
-            <p className="text-sm opacity-80 mt-1">
-              想定作業時間: 約{task.pricing.estimated_hours}時間
-            </p>
-          )}
-        </div>
+        {/* Price Section - Hide in report only mode */}
+        {!reportOnly && (() => {
+          // 相場情報の取得と色決定
+          const marketRef = task.marketAverage || (task as any).aiSuggestedPrice;
+          const priceRating = task.priceRating || (marketRef && marketRef > 0
+            ? getPriceRatingFromAmount(task.pricing.amount, marketRef)
+            : 3);
 
-        {/* Price Rating Card (Crew向け) */}
-        {userRole === 'crew' && task.priceRating && (
+          // 背景グラデーション（グレー/グリーン/ブルー/ゴールド）- インラインスタイルで確実に適用
+          const getBgStyle = (rating: number): React.CSSProperties => {
+            switch (rating) {
+              case 5: return { background: 'linear-gradient(to right, #f59e0b, #d97706)' }; // ゴールド
+              case 4: return { background: 'linear-gradient(to right, #6366f1, #4f46e5)' }; // ディープブルー
+              case 3: return { background: 'linear-gradient(to right, #00BF00, #00A000)' }; // グリーン（アプリ標準色）
+              case 2:
+              case 1:
+              default: return { background: 'linear-gradient(to right, #64748b, #475569)' }; // グレー
+            }
+          };
+
+          return (
+            <div className="rounded-xl p-4 text-white" style={getBgStyle(priceRating)}>
+              <p className="text-sm opacity-80">報酬</p>
+              <div className="flex items-baseline gap-2">
+                <span className="text-3xl font-bold">
+                  ¥{task.pricing.amount.toLocaleString()}
+                </span>
+                <span className="text-sm opacity-80">
+                  ({PRICING_MODEL_LABELS[task.pricing.model] || task.pricing.model})
+                </span>
+              </div>
+              {/* 相場表示 */}
+              {marketRef && marketRef > 0 && (
+                <p className="text-sm mt-1 opacity-80">
+                  相場 ¥{marketRef.toLocaleString()}
+                </p>
+              )}
+              {userRole === 'crew' && (
+                <div className="mt-2 pt-2 border-t border-white/20">
+                  <p className="text-sm opacity-80">
+                    あなたの受取額: <span className="font-bold">¥{crewPayout.toLocaleString()}</span>
+                    <span className="text-xs ml-1">(手数料20%)</span>
+                  </p>
+                </div>
+              )}
+              {task.pricing.estimated_hours && task.pricing.estimated_hours > 0 && (
+                <p className="text-sm opacity-80 mt-1">
+                  想定作業時間: 約{task.pricing.estimated_hours}時間
+                </p>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Price Rating Card (Crew向け) - Hide in report only mode */}
+        {!reportOnly && userRole === 'crew' && task.priceRating && (
           <PriceRatingCard
             level={task.priceRating as PriceRatingLevel}
             amount={task.pricing.amount}
@@ -302,8 +328,8 @@ export function TaskDetailDrawer({
           />
         )}
 
-        {/* Details Grid */}
-        <div className="grid grid-cols-2 gap-3 mb-3">
+        {/* Details Grid - Hide in report only mode */}
+        {!reportOnly && <div className="grid grid-cols-2 gap-3 mb-3">
           <div className="bg-gray-50 rounded-lg p-3">
             <p className="text-xs text-gray-500">ステータス</p>
             <p className="font-medium text-gray-800">
@@ -316,10 +342,10 @@ export function TaskDetailDrawer({
               {formatDate(task.scheduledDate)}
             </p>
           </div>
-        </div>
+        </div>}
 
-        {/* Time and Location Grid (3 columns) */}
-        <div className="grid grid-cols-3 gap-3">
+        {/* Time and Location Grid (3 columns) - Hide in report only mode */}
+        {!reportOnly && <div className="grid grid-cols-3 gap-3">
           <div className="bg-gray-50 rounded-lg p-3">
             <p className="text-xs text-gray-500">チェックアウト</p>
             <p className="font-medium text-gray-800">
@@ -332,30 +358,25 @@ export function TaskDetailDrawer({
               {task.cleaningStartTime || task.checkoutTime || '10:00'}
             </p>
           </div>
-          <div className="bg-gray-50 rounded-lg p-3 relative">
-            <div className="flex items-center justify-between mb-1">
-              <p className="text-xs text-gray-500">場所</p>
-              {onLocationClick && (
-                <button
-                  onClick={onLocationClick}
-                  className="w-6 h-6 flex items-center justify-center bg-[#00BF00]/10 hover:bg-[#00BF00]/20 rounded-full transition-colors flex-shrink-0"
-                  aria-label="地図で見る"
-                >
-                  <svg className="w-3.5 h-3.5" style={{ color: '#00BF00' }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
-                    <path d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/>
-                  </svg>
-                </button>
-              )}
-            </div>
-            <p className="font-medium text-gray-800 text-xs">
-              {task.geo.lat.toFixed(4)}, {task.geo.lng.toFixed(4)}
-            </p>
+          <div className="bg-gray-50 rounded-lg p-3 flex items-center justify-between">
+            <p className="text-xs text-gray-500">場所</p>
+            {onLocationClick && (
+              <button
+                onClick={onLocationClick}
+                className="w-10 h-10 flex items-center justify-center bg-[#00BF00] hover:bg-[#00A000] rounded-full transition-colors flex-shrink-0 shadow-md active:scale-95"
+                aria-label="地図で見る"
+              >
+                <svg className="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
+                  <path d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/>
+                </svg>
+              </button>
+            )}
           </div>
-        </div>
+        </div>}
 
-        {/* Notes */}
-        {task.notes && (
+        {/* Notes - Hide for crew users and in report only mode */}
+        {!reportOnly && task.notes && userRole !== 'crew' && (
           <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3">
             <p className="text-xs text-yellow-700 font-medium mb-1 flex items-center gap-1">
               <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -365,8 +386,8 @@ export function TaskDetailDrawer({
           </div>
         )}
 
-        {/* Cancel Info */}
-        {task.cancelInfo && (
+        {/* Cancel Info - Hide in report only mode */}
+        {!reportOnly && task.cancelInfo && (
           <div className="bg-gray-100 rounded-lg p-3">
             <p className="text-xs text-gray-500 mb-1">前回のキャンセル理由</p>
             <p className="text-sm text-gray-700">{task.cancelInfo.reason}</p>
@@ -407,17 +428,21 @@ export function TaskDetailDrawer({
                         {areaPhotos.length}枚
                       </span>
                     </p>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="flex gap-1.5 flex-wrap">
                       {areaPhotos.map((photo, idx) => (
-                        <div key={photo.id || idx} className="relative aspect-square rounded-lg overflow-hidden bg-gray-100">
+                        <button
+                          key={photo.id || idx}
+                          onClick={() => setPreviewImage(photo.url)}
+                          className="relative w-12 h-12 rounded-lg overflow-hidden bg-gray-100 flex-shrink-0"
+                        >
                           <img
                             src={photo.thumbnailUrl || photo.url}
                             alt={`${areaLabels[area]} ${idx + 1}`}
                             className="w-full h-full object-cover"
                           />
-                          {/* AI Cleanliness Score Badge */}
+                          {/* AI Score Badge - smaller */}
                           {photo.aiAnalysis && (
-                            <div className={`absolute top-1 right-1 px-1.5 py-0.5 rounded text-xs font-bold ${
+                            <div className={`absolute top-0.5 right-0.5 px-1 py-0.5 rounded text-[8px] font-bold ${
                               photo.aiAnalysis.cleanliness >= 80 ? 'bg-green-500 text-white' :
                               photo.aiAnalysis.cleanliness >= 60 ? 'bg-yellow-500 text-white' :
                               'bg-red-500 text-white'
@@ -425,13 +450,7 @@ export function TaskDetailDrawer({
                               {photo.aiAnalysis.cleanliness}
                             </div>
                           )}
-                          {/* Issues Indicator */}
-                          {photo.aiAnalysis?.issues && photo.aiAnalysis.issues.length > 0 && (
-                            <div className="absolute bottom-1 left-1 bg-orange-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">
-                              {photo.aiAnalysis.issues.length}件の指摘
-                            </div>
-                          )}
-                        </div>
+                        </button>
                       ))}
                     </div>
                   </div>
@@ -567,13 +586,25 @@ export function TaskDetailDrawer({
               <h3 className="font-bold text-white">問題報告 ({issueReports.length}件)</h3>
             </div>
             <div className="p-3 space-y-3">
-              {issueReports.map((report) => {
+              {issueReports.map((report: any) => {
+                // Debug log to check data structure
+                console.log('[IssueReport] Report data:', JSON.stringify(report, null, 2));
+
                 const categoryLabels: Record<string, string> = {
                   damage: '破損',
                   malfunction: '故障',
                   missing_item: '備品不足',
                   cleanliness: '清掃問題',
                   safety: '安全上の問題',
+                  water_leak: '水漏れ',
+                  wall_damage: '壁の損傷',
+                  furniture_damage: '家具の破損',
+                  appliance_issue: '家電の不具合',
+                  pest: '害虫・害獣',
+                  odor: '異臭',
+                  stain: 'シミ・汚れ',
+                  missing_amenity: 'アメニティ不足',
+                  broken_fixture: '設備の破損',
                   other: 'その他',
                 };
                 const severityConfig: Record<string, { label: string; color: string; bgColor: string }> = {
@@ -589,52 +620,110 @@ export function TaskDetailDrawer({
                   resolved: { label: '解決済', color: 'text-green-600' },
                 };
 
+                // Get photos from report (Cloud Function stores as array with url and AI analysis in each)
+                const photos = report.photos || [];
+
+                // Determine overall severity from hasCritical/hasHigh flags or first photo
+                let overallSeverity = 'medium';
+                if (report.hasCritical) overallSeverity = 'critical';
+                else if (report.hasHigh) overallSeverity = 'high';
+                else if (photos[0]?.severity) overallSeverity = photos[0].severity;
+                else if (report.severity) overallSeverity = report.severity;
+
+                const severity = severityConfig[overallSeverity] || severityConfig.medium;
+                const status = statusConfig[report.status] || statusConfig.pending;
+
+                // Get category from first photo or report level
+                const firstPhotoCategory = photos[0]?.category;
+                const category = categoryLabels[firstPhotoCategory] || categoryLabels[report.category] || 'その他';
+
                 return (
                   <div key={report.id} className="bg-gray-50 rounded-lg p-3">
                     {/* Header */}
                     <div className="flex items-start justify-between mb-2">
                       <div className="flex-1">
                         <div className="flex items-center gap-2 mb-1">
-                          <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${severityConfig[report.severity].bgColor} ${severityConfig[report.severity].color}`}>
-                            {severityConfig[report.severity].label}
+                          <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${severity.bgColor} ${severity.color}`}>
+                            {severity.label}
                           </span>
                           <span className="text-xs text-gray-500">
-                            {categoryLabels[report.category]}
+                            {category}
                           </span>
+                          {report.crewName && (
+                            <span className="text-xs text-gray-400">
+                              by {report.crewName}
+                            </span>
+                          )}
                         </div>
-                        <p className="font-medium text-gray-800">{report.title}</p>
+                        {/* Title from report or first photo description */}
+                        <p className="font-medium text-gray-800">
+                          {report.title || photos[0]?.description || '問題箇所'}
+                        </p>
                       </div>
-                      <span className={`text-xs font-medium ${statusConfig[report.status].color}`}>
-                        {statusConfig[report.status].label}
+                      <span className={`text-xs font-medium ${status.color}`}>
+                        {status.label}
                       </span>
                     </div>
 
-                    {/* Description */}
-                    <p className="text-sm text-gray-600 mb-2">{report.description}</p>
+                    {/* Description / Manual Note */}
+                    {(report.description || report.manualNote) && (
+                      <p className="text-sm text-gray-600 mb-2">
+                        {report.description || report.manualNote}
+                      </p>
+                    )}
 
-                    {/* Photos */}
-                    {report.photos && report.photos.length > 0 && (
-                      <div className="flex gap-1 mb-2">
-                        {report.photos.slice(0, 4).map((photo, idx) => (
-                          <div key={photo.id || idx} className="w-12 h-12 rounded overflow-hidden bg-gray-200">
+                    {/* Photos - horizontal layout with smaller thumbnails */}
+                    {photos.length > 0 && (
+                      <div className="flex gap-1.5 flex-wrap mt-2">
+                        {photos.map((photo: any, idx: number) => (
+                          <button
+                            key={photo.id || idx}
+                            onClick={() => setPreviewImage(photo.url)}
+                            className="w-12 h-12 rounded-lg overflow-hidden bg-gray-200 flex-shrink-0 relative"
+                          >
                             <img
                               src={photo.thumbnailUrl || photo.url}
                               alt={`問題写真 ${idx + 1}`}
                               className="w-full h-full object-cover"
                             />
-                          </div>
+                            {/* Severity indicator on photo */}
+                            {photo.severity && (
+                              <div className={`absolute bottom-0 left-0 right-0 h-1 ${
+                                photo.severity === 'critical' ? 'bg-red-500' :
+                                photo.severity === 'high' ? 'bg-orange-500' :
+                                photo.severity === 'medium' ? 'bg-yellow-500' :
+                                'bg-green-500'
+                              }`} />
+                            )}
+                          </button>
                         ))}
-                        {report.photos.length > 4 && (
-                          <div className="w-12 h-12 rounded bg-gray-200 flex items-center justify-center text-xs text-gray-500">
-                            +{report.photos.length - 4}
-                          </div>
-                        )}
                       </div>
                     )}
 
-                    {/* AI Analysis */}
+                    {/* AI Analysis from each photo */}
+                    {photos.some((p: any) => p.description || p.suggestedAction) && (
+                      <div className="mt-2 space-y-1">
+                        {photos.map((photo: any, idx: number) => (
+                          photo.description && (
+                            <div key={idx} className="bg-blue-50 border border-blue-200 rounded p-2 text-xs">
+                              <p className="text-blue-800">{photo.description}</p>
+                              {photo.suggestedAction && (
+                                <p className="text-blue-600 mt-1">→ {photo.suggestedAction}</p>
+                              )}
+                              {photo.estimatedCost && (
+                                <p className="text-blue-700 font-medium mt-1">
+                                  修理費用目安: ¥{photo.estimatedCost.toLocaleString()}
+                                </p>
+                              )}
+                            </div>
+                          )
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Legacy AI Analysis (if exists at report level) */}
                     {report.aiAnalysis && (
-                      <div className="bg-blue-50 border border-blue-200 rounded p-2 text-xs">
+                      <div className="bg-blue-50 border border-blue-200 rounded p-2 text-xs mt-2">
                         <p className="font-medium text-blue-700 mb-1">AI分析:</p>
                         <p className="text-blue-800">{report.aiAnalysis.detectedIssue}</p>
                         {report.aiAnalysis.suggestedAction && (
@@ -649,10 +738,10 @@ export function TaskDetailDrawer({
                     )}
 
                     {/* Owner Comment */}
-                    {report.ownerComment && (
+                    {(report.ownerComment || report.hostComment) && (
                       <div className="mt-2 bg-white border border-gray-200 rounded p-2">
                         <p className="text-xs text-gray-500 mb-1">オーナーコメント</p>
-                        <p className="text-sm text-gray-700">{report.ownerComment}</p>
+                        <p className="text-sm text-gray-700">{report.ownerComment || report.hostComment}</p>
                       </div>
                     )}
                   </div>
@@ -662,8 +751,8 @@ export function TaskDetailDrawer({
           </div>
         )}
 
-        {/* Action Buttons */}
-        <div className="space-y-3 pt-2">
+        {/* Action Buttons - Hide in report only mode */}
+        {!reportOnly && <div className="space-y-3 pt-2">
           {/* Apply Button (Crew, Open tasks) */}
           {task.status === 'open' && userRole === 'crew' && onApply && (
             <button
@@ -695,179 +784,98 @@ export function TaskDetailDrawer({
             </button>
           )}
 
-          {/* Cancel Button */}
-          {canCancel && !showCancelConfirm && (
+          {/* Resume Work Button (Crew, In Progress tasks) */}
+          {task.status === 'in_progress' && isAssignedCrew && userRole === 'crew' && onStartWork && (
             <button
-              onClick={() => setShowCancelConfirm(true)}
+              onClick={() => onStartWork(task)}
+              className="w-full py-4 rounded-xl font-bold text-white text-lg bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 transition-all active:scale-98 shadow-lg"
+            >
+              <span className="flex items-center justify-center gap-2">
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                清掃作業に戻る
+              </span>
+            </button>
+          )}
+
+          {/* Cancel Button */}
+          {canCancel && (
+            <button
+              onClick={() => setShowCancelModal(true)}
               className="w-full py-3 border-2 border-red-300 text-red-600 rounded-xl font-medium hover:bg-red-50"
             >
               キャンセルする
             </button>
           )}
 
-          {/* Cancel Confirmation */}
-          {showCancelConfirm && (
-            <div className={`border rounded-xl p-4 space-y-3 ${
-              isWithinGracePeriod()
-                ? 'bg-blue-50 border-blue-200'
-                : 'bg-red-50 border-red-300'
-            }`}>
-              {isWithinGracePeriod() && userRole === 'crew' ? (
-                /* Grace Period内: ペナルティなし */
-                <>
-                  <div className="flex items-start gap-2">
-                    <svg className="w-5 h-5 text-blue-600 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <circle cx="12" cy="12" r="10"/>
-                      <polyline points="12,6 12,12 16,14"/>
-                    </svg>
-                    <div>
-                      <p className="font-bold text-blue-700">ペナルティなしでキャンセル可能</p>
-                      {(() => {
-                        const remaining = getRemainingGracePeriod();
-                        return remaining && (
-                          <p className="text-sm text-blue-600 mt-1">
-                            残り {remaining.minutes}分{remaining.seconds}秒 以内ならペナルティは発生しません
-                          </p>
-                        );
-                      })()}
-                    </div>
-                  </div>
+          {/* Delete Button (Host - Draft/Open tasks) */}
+          {['draft', 'open'].includes(task.status) && isHost && onDelete && !showDeleteConfirm && (
+            <button
+              onClick={() => setShowDeleteConfirm(true)}
+              className="w-full py-3 border-2 border-gray-300 text-gray-600 rounded-xl font-medium hover:bg-gray-50 flex items-center justify-center gap-2"
+            >
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+              </svg>
+              この募集を削除
+            </button>
+          )}
 
-                  <textarea
-                    value={cancelReason}
-                    onChange={(e) => setCancelReason(e.target.value)}
-                    placeholder="キャンセル理由（任意）"
-                    rows={2}
-                    className="w-full px-3 py-2 border border-blue-200 rounded-lg text-sm resize-none"
-                  />
+          {/* Delete Confirmation */}
+          {showDeleteConfirm && (
+            <div className="bg-gray-50 border border-gray-300 rounded-xl p-4 space-y-3">
+              <div className="flex items-start gap-2">
+                <svg className="w-5 h-5 text-gray-600 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+                <div>
+                  <p className="font-bold text-gray-700">この募集を削除しますか？</p>
+                  <p className="text-sm text-gray-500 mt-1">
+                    削除すると元に戻せません
+                  </p>
+                </div>
+              </div>
 
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => setShowCancelConfirm(false)}
-                      className="flex-1 py-2 bg-gray-100 text-gray-700 rounded-lg"
-                    >
-                      戻る
-                    </button>
-                    <button
-                      onClick={handleCancel}
-                      disabled={isProcessing}
-                      className="flex-1 py-2 bg-blue-500 text-white rounded-lg font-medium disabled:opacity-50"
-                    >
-                      {isProcessing ? '処理中...' : 'キャンセルする'}
-                    </button>
-                  </div>
-                </>
-              ) : !isWithinGracePeriod() && userRole === 'crew' ? (
-                /* Grace Period外: ペナルティあり */
-                <>
-                  <div className="flex items-start gap-2">
-                    <svg className="w-6 h-6 text-red-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
-                      <line x1="12" y1="9" x2="12" y2="13"/>
-                      <line x1="12" y1="17" x2="12.01" y2="17"/>
-                    </svg>
-                    <div>
-                      <p className="font-bold text-red-700 text-lg">評価に影響します</p>
-                      <p className="text-sm text-red-600 mt-1">
-                        マッチングから10分以上経過しているため、キャンセルすると以下のペナルティが適用されます
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* ペナルティ詳細 */}
-                  <div className="bg-red-100 rounded-lg p-3 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <svg className="w-5 h-5 text-red-600" fill="currentColor" viewBox="0 0 24 24">
-                        <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
-                      </svg>
-                      <span className="text-red-700 font-medium">評価が 0.5 下がります</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <svg className="w-5 h-5 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                      </svg>
-                      <span className="text-red-700 font-medium">キャンセル回数がカウントされます</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <svg className="w-5 h-5 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
-                      </svg>
-                      <span className="text-red-700 font-medium">緊急案件として再募集されます</span>
-                    </div>
-                  </div>
-
-                  <textarea
-                    value={cancelReason}
-                    onChange={(e) => setCancelReason(e.target.value)}
-                    placeholder="キャンセル理由を入力してください..."
-                    rows={2}
-                    className="w-full px-3 py-2 border border-red-300 rounded-lg text-sm resize-none"
-                  />
-
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => setShowCancelConfirm(false)}
-                      className="flex-1 py-3 bg-gray-200 text-gray-700 rounded-lg font-medium"
-                    >
-                      キャンセルしない
-                    </button>
-                    <button
-                      onClick={handleCancel}
-                      disabled={isProcessing}
-                      className="flex-1 py-3 bg-red-600 text-white rounded-lg font-medium disabled:opacity-50"
-                    >
-                      {isProcessing ? '処理中...' : '本当にキャンセルする'}
-                    </button>
-                  </div>
-                </>
-              ) : (
-                /* ホストの場合 */
-                <>
-                  <div className="flex items-start gap-2">
-                    <svg className="w-5 h-5 text-red-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
-                      <line x1="12" y1="9" x2="12" y2="13"/>
-                      <line x1="12" y1="17" x2="12.01" y2="17"/>
-                    </svg>
-                    <div>
-                      <p className="font-bold text-red-700">キャンセルしますか？</p>
-                      <p className="text-sm text-red-600 mt-1">
-                        キャンセルすると案件が再募集されます
-                      </p>
-                    </div>
-                  </div>
-
-                  <textarea
-                    value={cancelReason}
-                    onChange={(e) => setCancelReason(e.target.value)}
-                    placeholder="キャンセル理由（任意）"
-                    rows={2}
-                    className="w-full px-3 py-2 border border-red-200 rounded-lg text-sm resize-none"
-                  />
-
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => setShowCancelConfirm(false)}
-                      className="flex-1 py-2 bg-gray-100 text-gray-700 rounded-lg"
-                    >
-                      戻る
-                    </button>
-                    <button
-                      onClick={handleCancel}
-                      disabled={isProcessing}
-                      className="flex-1 py-2 bg-red-500 text-white rounded-lg font-medium disabled:opacity-50"
-                    >
-                      {isProcessing ? '処理中...' : 'キャンセル確定'}
-                    </button>
-                  </div>
-                </>
-              )}
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setShowDeleteConfirm(false)}
+                  className="flex-1 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg"
+                >
+                  キャンセル
+                </button>
+                <button
+                  onClick={async () => {
+                    if (!onDelete) return;
+                    setIsProcessing(true);
+                    try {
+                      await onDelete(task.id);
+                      setShowDeleteConfirm(false);
+                      onClose();
+                      onRefresh?.();
+                    } catch (error) {
+                      console.error('Delete failed:', error);
+                      alert('削除に失敗しました。もう一度お試しください。');
+                    } finally {
+                      setIsProcessing(false);
+                    }
+                  }}
+                  disabled={isProcessing}
+                  className="flex-1 py-2 bg-red-500 text-white rounded-lg font-medium disabled:opacity-50"
+                >
+                  {isProcessing ? '削除中...' : '削除する'}
+                </button>
+              </div>
             </div>
           )}
 
           {/* Chat Button (Matched/In Progress) */}
-          {['matched', 'in_progress'].includes(task.status) && (isAssignedCrew || isHost) && (
-            <button className="w-full py-3 bg-emerald-50 text-emerald-600 rounded-xl font-medium flex items-center justify-center gap-2">
+          {['matched', 'in_progress'].includes(task.status) && (isAssignedCrew || isHost) && onOpenChat && (
+            <button
+              onClick={() => onOpenChat(task.id)}
+              className="w-full py-3 bg-emerald-50 text-emerald-600 rounded-xl font-medium flex items-center justify-center gap-2 hover:bg-emerald-100 transition-colors"
+            >
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>
               チャットを開く
             </button>
@@ -886,8 +894,40 @@ export function TaskDetailDrawer({
             </div>
           )}
 
+          {/* Manual Complete Button (Host - Reviewing Tasks) */}
+          {task.status === 'reviewing' && isHost && (
+            <button
+              onClick={async () => {
+                if (isProcessing) return;
+                setIsProcessing(true);
+                try {
+                  await manualCompleteTask(task.id);
+                  onRefresh?.();
+                } catch (err) {
+                  console.error('Failed to complete task:', err);
+                } finally {
+                  setIsProcessing(false);
+                }
+              }}
+              disabled={isProcessing}
+              className="w-full py-3 bg-emerald-500 text-white rounded-xl font-medium flex items-center justify-center gap-2 hover:bg-emerald-600 transition-colors disabled:opacity-50"
+            >
+              {isProcessing ? (
+                <svg className="animate-spin w-5 h-5" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                </svg>
+              ) : (
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+              )}
+              清掃を承認して完了
+            </button>
+          )}
+
           {/* Review Crew Button (Host - Completed Tasks) */}
-          {task.status === 'completed' && isHost && task.assignedCrewId && !(task as TaskForMap & { hostReviewed?: boolean }).hostReviewed && (
+          {task.status === 'completed' && userRole === 'host' && isHost && task.assignedCrewId && !(task as TaskForMap & { hostReviewed?: boolean }).hostReviewed && (
             <button
               onClick={() => setShowReviewModal(true)}
               className="w-full py-3 bg-yellow-50 text-yellow-700 border-2 border-yellow-300 rounded-xl font-medium flex items-center justify-center gap-2 hover:bg-yellow-100 transition-colors"
@@ -900,7 +940,7 @@ export function TaskDetailDrawer({
           )}
 
           {/* Already Reviewed Badge (Host) */}
-          {task.status === 'completed' && isHost && (task as TaskForMap & { hostReviewed?: boolean }).hostReviewed && (
+          {task.status === 'completed' && userRole === 'host' && isHost && (task as TaskForMap & { hostReviewed?: boolean }).hostReviewed && (
             <div className="bg-gray-100 rounded-xl p-3 text-center">
               <p className="text-gray-500 flex items-center justify-center gap-2">
                 <svg className="w-5 h-5 text-green-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -910,7 +950,32 @@ export function TaskDetailDrawer({
               </p>
             </div>
           )}
-        </div>
+
+          {/* Review Host Button (Crew - Completed Tasks) */}
+          {task.status === 'completed' && userRole === 'crew' && isAssignedCrew && !(task as TaskForMap & { crewReviewed?: boolean }).crewReviewed && (
+            <button
+              onClick={() => setShowCrewReviewModal(true)}
+              className="w-full py-3 bg-blue-50 text-blue-700 border-2 border-blue-300 rounded-xl font-medium flex items-center justify-center gap-2 hover:bg-blue-100 transition-colors"
+            >
+              <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+              </svg>
+              オーナーを評価する
+            </button>
+          )}
+
+          {/* Already Reviewed Badge (Crew) */}
+          {task.status === 'completed' && userRole === 'crew' && isAssignedCrew && (task as TaskForMap & { crewReviewed?: boolean }).crewReviewed && (
+            <div className="bg-gray-100 rounded-xl p-3 text-center">
+              <p className="text-gray-500 flex items-center justify-center gap-2">
+                <svg className="w-5 h-5 text-green-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+                評価済み
+              </p>
+            </div>
+          )}
+        </div>}
         </div>
       </div>
 
@@ -931,6 +996,33 @@ export function TaskDetailDrawer({
         />
       )}
 
+      {/* Review Modal (Crew → Host) */}
+      {showCrewReviewModal && task.hostId && currentUserId && (
+        <ReviewModal
+          isOpen={showCrewReviewModal}
+          onClose={() => setShowCrewReviewModal(false)}
+          taskId={task.id}
+          revieweeId={task.hostId}
+          revieweeName="オーナー"
+          reviewerId={currentUserId}
+          reviewType="crew_to_host"
+          onSubmitted={() => {
+            setShowCrewReviewModal(false);
+            onRefresh?.();
+          }}
+        />
+      )}
+
+      {/* Cancel Task Modal */}
+      {showCancelModal && (
+        <CancelTaskModal
+          task={task}
+          userRole={userRole}
+          onCancel={handleCancel}
+          onClose={() => setShowCancelModal(false)}
+        />
+      )}
+
       {/* Stripe Onboarding Modal */}
       {showStripeOnboarding && (
         <div className="fixed inset-0 bg-black/60 z-[10000] flex items-center justify-center p-4">
@@ -943,14 +1035,24 @@ export function TaskDetailDrawer({
               >
                 ×
               </button>
-              <h2 className="text-xl font-bold pr-8">💰 報酬受取設定</h2>
+              <h2 className="text-xl font-bold pr-8 flex items-center gap-2">
+                <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                報酬受取設定
+              </h2>
             </div>
 
             {/* Content */}
             <div className="p-4 space-y-3">
               {/* Quick Setup Badge */}
               <div className="bg-yellow-50 border-2 border-yellow-400 rounded-lg p-3 text-center">
-                <p className="text-xl font-bold text-yellow-600">⚡️ たった3分で完了！</p>
+                <p className="text-xl font-bold text-yellow-600 flex items-center justify-center gap-1">
+                  <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M13 10V3L4 14h7v7l9-11h-7z" />
+                  </svg>
+                  たった3分で完了！
+                </p>
                 <p className="text-xs text-yellow-700">銀行口座情報だけ</p>
               </div>
 
@@ -1084,6 +1186,29 @@ export function TaskDetailDrawer({
               <div className="w-2 h-2 bg-[#00BF00] rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Photo Preview Modal */}
+      {previewImage && (
+        <div
+          className="fixed inset-0 bg-black/90 z-[10001] flex items-center justify-center p-4"
+          onClick={() => setPreviewImage(null)}
+        >
+          <img
+            src={previewImage}
+            alt="プレビュー"
+            className="max-w-full max-h-full object-contain rounded-lg shadow-xl"
+          />
+          <button
+            onClick={() => setPreviewImage(null)}
+            className="absolute top-4 right-4 w-10 h-10 bg-white rounded-full flex items-center justify-center text-gray-700 text-xl shadow-lg"
+          >
+            ✕
+          </button>
+          <p className="absolute bottom-8 left-1/2 -translate-x-1/2 text-white/70 text-sm">
+            タップして閉じる
+          </p>
         </div>
       )}
     </Drawer>

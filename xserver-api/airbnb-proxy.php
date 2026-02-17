@@ -162,5 +162,29 @@ if (preg_match('/【([^】]+)】/', $result['description'] ?? '', $m)) {
     $result['propertyName'] = $result['name'];
 }
 
+// チェックアウト時刻を抽出
+$result['checkoutTime'] = null;
+
+// パターン1: "チェックアウト: 11:00" または "Checkout: 11:00 AM"
+if (preg_match('/(?:チェックアウト|checkout)[\s:：]+(\d{1,2}:\d{2})/iu', $html, $m)) {
+    $result['checkoutTime'] = $m[1];
+}
+// パターン2: "11:00までにチェックアウト"
+elseif (preg_match('/(\d{1,2}:\d{2})[\s]*(?:まで|までに)[\s]*(?:チェックアウト|checkout)/iu', $html, $m)) {
+    $result['checkoutTime'] = $m[1];
+}
+// パターン3: JSON-LDからチェックアウト時刻を抽出
+elseif (preg_match('/"checkoutTime"\s*:\s*"([^"]+)"/i', $html, $m)) {
+    // ISO時刻形式 (e.g., "11:00:00") から HH:MM を抽出
+    if (preg_match('/(\d{1,2}):(\d{2})/', $m[1], $time)) {
+        $result['checkoutTime'] = sprintf('%02d:%02d', $time[1], $time[2]);
+    }
+}
+
+// デフォルト値: Airbnbの一般的なチェックアウト時刻は10:00または11:00
+if (empty($result['checkoutTime'])) {
+    $result['checkoutTime'] = '10:00'; // デフォルト
+}
+
 // Airbnbの情報のみ返す（Google Places APIは使用しない）
 echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);

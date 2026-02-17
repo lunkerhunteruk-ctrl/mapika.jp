@@ -65,6 +65,10 @@ export async function createUser(uid: string, data: Partial<User>): Promise<void
       jobs_completed: 0,
       cancel_count: 0,
     },
+    creditBalance: {
+      amount: 0,
+      lastUpdatedAt: serverTimestamp(),
+    },
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });

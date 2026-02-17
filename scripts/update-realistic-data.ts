@@ -8,7 +8,7 @@
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp, GeoPoint } from 'firebase-admin/firestore';
 
-initializeApp({ projectId: 'mapika-96394' });
+initializeApp({ projectId: 'mapika-487214' });
 const db = getFirestore();
 
 const DUMMY_PREFIX = 'DUMMY_TEST_';

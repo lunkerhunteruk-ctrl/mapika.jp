@@ -52,7 +52,9 @@ export function ReferralModal({ crewId, score, onClose }: ReferralModalProps) {
             ✕
           </button>
           <div className="text-center">
-            <span className="text-4xl">🎉</span>
+            <svg className="w-10 h-10 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M5 3l14 9-14 9V3z" />
+            </svg>
             <h2 className="text-xl font-bold mt-2">{score}%達成おめでとう！</h2>
           </div>
         </div>
@@ -63,7 +65,7 @@ export function ReferralModal({ crewId, score, onClose }: ReferralModalProps) {
           <div className="bg-gradient-to-r from-yellow-50 to-orange-50 border-2 border-yellow-300 rounded-xl p-4 text-center">
             <p className="text-sm text-yellow-700 mb-1">友達紹介キャンペーン</p>
             <p className="text-2xl font-bold text-yellow-600">
-              <span className="text-3xl">¥5,000</span>
+              <span className="text-3xl">¥2,000</span>
               <span className="text-base ml-1">クレジット</span>
             </p>
             <p className="text-xs text-yellow-700 mt-1">

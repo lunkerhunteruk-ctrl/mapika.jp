@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { SectionIcon } from '@/components/icons/SectionIcons';
 
 interface CleaningPhoto {
   url: string;
@@ -20,11 +21,11 @@ interface CleaningPhotoViewerProps {
 }
 
 const CATEGORY_INFO = {
-  bathroom: { label: 'トイレ・水回り', icon: '🚿', color: 'blue' },
-  bed: { label: 'ベッドメイキング', icon: '🛏️', color: 'purple' },
-  kitchen_living: { label: 'キッチン・リビング', icon: '🍳', color: 'emerald' },
-  amenity: { label: 'アメニティ', icon: '🧴', color: 'cyan' },
-  issue: { label: '問題・特記事項', icon: '⚠️', color: 'yellow' },
+  bathroom: { label: 'トイレ・水回り', sectionId: 'bathroom' as const, color: 'blue' },
+  bed: { label: 'ベッドメイキング', sectionId: 'bedroom' as const, color: 'purple' },
+  kitchen_living: { label: 'キッチン・リビング', sectionId: 'kitchen' as const, color: 'emerald' },
+  amenity: { label: 'アメニティ', sectionId: 'amenity' as const, color: 'cyan' },
+  issue: { label: '問題・特記事項', sectionId: 'issue' as const, color: 'yellow' },
 };
 
 export function CleaningPhotoViewer({
@@ -121,13 +122,14 @@ export function CleaningPhotoViewer({
             <button
               key={cat}
               onClick={() => setActiveCategory(cat)}
-              className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap ${
+              className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap flex items-center gap-1 ${
                 activeCategory === cat
                   ? `bg-${info.color}-500 text-white`
                   : 'bg-gray-200 text-gray-600'
               }`}
             >
-              {info.icon} {info.label} ({count})
+              <SectionIcon section={info.sectionId} className="w-4 h-4" />
+              {info.label} ({count})
             </button>
           );
         })}
@@ -150,8 +152,8 @@ export function CleaningPhotoViewer({
                   className="w-full h-full object-cover rounded-lg"
                   loading="lazy"
                 />
-                <div className={`absolute bottom-1 left-1 px-2 py-0.5 rounded text-xs text-white bg-${info.color}-500`}>
-                  {info.icon}
+                <div className={`absolute bottom-1 left-1 px-1.5 py-1 rounded text-white bg-${info.color}-500`}>
+                  <SectionIcon section={info.sectionId} className="w-3 h-3" />
                 </div>
               </div>
             );

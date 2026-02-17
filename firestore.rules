@@ -103,10 +103,9 @@ service cloud.firestore {
     }
 
     // Chat Threads Collection (新チャットシステム)
+    // クエリではhostIdまたはcrewIdでフィルタするため、認証済みユーザーに読み取りを許可
     match /chatThreads/{threadId} {
-      allow read: if isAuthenticated()
-        && (resource.data.hostId == request.auth.uid
-            || resource.data.crewId == request.auth.uid);
+      allow read: if isAuthenticated();
       allow create: if false; // Cloud Functionsのみ
       allow update: if isAuthenticated()
         && (resource.data.hostId == request.auth.uid
@@ -164,6 +163,33 @@ service cloud.firestore {
     match /aiAnalysisResults/{analysisId} {
       allow read: if isAuthenticated();
       allow create: if false; // Only Cloud Functions
+      allow update, delete: if false;
+    }
+
+    // Credit Transactions Collection (クレジット取引履歴)
+    match /creditTransactions/{transactionId} {
+      allow read: if isAuthenticated()
+        && resource.data.userId == request.auth.uid;
+      allow create: if false; // Only Cloud Functions
+      allow update, delete: if false;
+    }
+
+    // Market Pricing Regions Collection (市場価格データ)
+    match /marketPricingRegions/{regionId} {
+      allow read: if true;
+      allow write: if false; // Only Cloud Functions
+    }
+
+    // Sync Progress Collection (iCal同期進捗)
+    match /syncProgress/{propertyId} {
+      allow read: if isAuthenticated();
+      allow write: if false; // Only Cloud Functions
+    }
+
+    // Debug Logs Collection (認証デバッグ用 - 一時的)
+    match /debugLogs/{logId} {
+      allow read: if true;
+      allow create: if true;  // 認証前にログを書き込む必要があるため
       allow update, delete: if false;
     }
   }

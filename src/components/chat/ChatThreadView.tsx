@@ -38,19 +38,26 @@ export function ChatThreadView({ thread, userId, userRole, onBack }: ChatThreadV
       orderBy('timestamp', 'asc')
     );
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const messageList: ChatMessage[] = [];
-      snapshot.forEach((docSnap) => {
-        messageList.push({ id: docSnap.id, ...docSnap.data() } as ChatMessage);
-      });
-      setMessages(messageList);
-      setLoading(false);
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const messageList: ChatMessage[] = [];
+        snapshot.forEach((docSnap) => {
+          messageList.push({ id: docSnap.id, ...docSnap.data() } as ChatMessage);
+        });
+        setMessages(messageList);
+        setLoading(false);
 
-      // 新着メッセージがあればスクロール
-      setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-      }, 100);
-    });
+        // 新着メッセージがあればスクロール
+        setTimeout(() => {
+          messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        }, 100);
+      },
+      (error) => {
+        console.error('[ChatThreadView] Messages listener error:', error);
+        setLoading(false);
+      }
+    );
 
     return () => unsubscribe();
   }, [thread.id]);
@@ -187,19 +194,25 @@ export function ChatThreadView({ thread, userId, userRole, onBack }: ChatThreadV
         </button>
 
         {/* 相手の情報 */}
-        {thread.crewAvatar ? (
-          <img
-            src={thread.crewAvatar}
-            alt={thread.crewName}
-            className="w-10 h-10 rounded-full object-cover"
-          />
-        ) : (
-          <div className="w-10 h-10 rounded-full bg-emerald-100 flex items-center justify-center">
-            <span className="text-emerald-600 font-medium">
-              {thread.crewName.charAt(0)}
-            </span>
-          </div>
-        )}
+        {(() => {
+          // ホストが見る場合はクルー情報、クルーが見る場合はホスト情報
+          const avatarUrl = userRole === 'host' ? thread.crewAvatar : (thread as any).hostAvatar;
+          const name = userRole === 'host' ? thread.crewName : ((thread as any).hostName || 'オーナー');
+
+          return avatarUrl ? (
+            <img
+              src={avatarUrl}
+              alt={name}
+              className="w-10 h-10 rounded-full object-cover"
+            />
+          ) : (
+            <div className="w-10 h-10 rounded-full bg-emerald-100 flex items-center justify-center">
+              <span className="text-emerald-600 font-medium">
+                {name.charAt(0)}
+              </span>
+            </div>
+          );
+        })()}
 
         <div className="flex-1 min-w-0">
           <h3 className="font-medium text-gray-900 truncate">
@@ -215,7 +228,7 @@ export function ChatThreadView({ thread, userId, userRole, onBack }: ChatThreadV
       <div className="flex-1 overflow-y-auto px-4 py-4">
         {loading ? (
           <div className="flex items-center justify-center h-full">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600"></div>
+            <div className={`animate-spin rounded-full h-8 w-8 border-b-2 ${userRole === 'crew' ? 'border-blue-600' : 'border-emerald-600'}`}></div>
           </div>
         ) : messages.length === 0 ? (
           <div className="flex items-center justify-center h-full text-gray-500 text-center">
@@ -229,8 +242,13 @@ export function ChatThreadView({ thread, userId, userRole, onBack }: ChatThreadV
         ) : (
           <div className="space-y-4">
             {messages.map((message, index) => {
-              const isOwn = message.senderId === userId;
+              // 同一アカウントでホスト/クルー両方を使う場合を考慮し、senderRoleで判定
+              const isOwn = message.senderRole === userRole;
               const showDateHeader = shouldShowDateHeader(index);
+
+              // クルーの場合はブルー、ホストの場合はグリーン
+              const ownBubbleColor = userRole === 'crew' ? 'bg-blue-600' : 'bg-emerald-600';
+              const readColor = userRole === 'crew' ? 'text-blue-500' : 'text-emerald-500';
 
               return (
                 <div key={message.id}>
@@ -248,14 +266,16 @@ export function ChatThreadView({ thread, userId, userRole, onBack }: ChatThreadV
                     <div className={`max-w-[75%] ${isOwn ? 'order-2' : ''}`}>
                       {/* 送信者名（自分以外） */}
                       {!isOwn && (
-                        <p className="text-xs text-gray-500 mb-1 ml-1">{message.senderName}</p>
+                        <p className="text-xs text-gray-500 mb-1 ml-1">
+                          {message.senderRole === 'host' ? 'ホスト' : message.senderName}
+                        </p>
                       )}
 
                       <div className={`flex items-end gap-1 ${isOwn ? 'flex-row-reverse' : ''}`}>
                         <div
                           className={`px-4 py-2 rounded-2xl ${
                             isOwn
-                              ? 'bg-emerald-600 text-white rounded-br-sm'
+                              ? `${ownBubbleColor} text-white rounded-br-sm`
                               : 'bg-white text-gray-900 rounded-bl-sm shadow-sm'
                           }`}
                         >
@@ -274,7 +294,7 @@ export function ChatThreadView({ thread, userId, userRole, onBack }: ChatThreadV
                         <div className={`flex items-center gap-1 text-xs text-gray-400 ${isOwn ? 'flex-row-reverse' : ''}`}>
                           <span>{formatTime(message.timestamp)}</span>
                           {isOwn && message.read && (
-                            <span className="text-emerald-500">既読</span>
+                            <span className={readColor}>既読</span>
                           )}
                         </div>
                       </div>
@@ -298,13 +318,19 @@ export function ChatThreadView({ thread, userId, userRole, onBack }: ChatThreadV
             onKeyDown={handleKeyDown}
             placeholder="メッセージを入力..."
             rows={1}
-            className="flex-1 px-4 py-2 border border-gray-300 rounded-2xl resize-none focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent max-h-32"
+            className={`flex-1 px-4 py-2 border border-gray-300 rounded-2xl resize-none focus:outline-none focus:ring-2 focus:border-transparent max-h-32 ${
+              userRole === 'crew' ? 'focus:ring-blue-500' : 'focus:ring-emerald-500'
+            }`}
             style={{ minHeight: '40px' }}
           />
           <button
             onClick={handleSend}
             disabled={!newMessage.trim() || sending}
-            className="p-2 bg-emerald-600 text-white rounded-full hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            className={`p-2 text-white rounded-full disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${
+              userRole === 'crew'
+                ? 'bg-blue-600 hover:bg-blue-700'
+                : 'bg-emerald-600 hover:bg-emerald-700'
+            }`}
           >
             {sending ? (
               <div className="w-6 h-6 animate-spin rounded-full border-2 border-white border-t-transparent"></div>

@@ -14,6 +14,8 @@ import { getMessaging } from 'firebase-admin/messaging';
 import { getAuth } from 'firebase-admin/auth';
 import Stripe from 'stripe';
 import { VertexAI } from '@google-cloud/vertexai';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const ICAL = require('ical.js');
 
 // Initialize Firebase Admin
 initializeApp();
@@ -38,13 +40,13 @@ function getStripe(): Stripe {
   return stripeInstance;
 }
 
-// Lazy Vertex AI initialization
+// Lazy Vertex AI initialization (us-central1 for gemini-2.5-flash-lite availability)
 let vertexAIInstance: VertexAI | null = null;
 function getVertexAI(): VertexAI {
   if (!vertexAIInstance) {
     vertexAIInstance = new VertexAI({
       project: process.env.GCLOUD_PROJECT || 'mapika-487214',
-      location: 'asia-northeast1',
+      location: 'us-central1', // flash-lite is not available in asia-northeast1
     });
   }
   return vertexAIInstance;
@@ -227,35 +229,35 @@ function getMarketRegionId(geohash: string, bedroomCluster: BedroomCluster, seas
   return `${geohash}_${bedroomCluster}bed_${seasonType}`;
 }
 
-// Regional base prices (AI baseline before market adjustment)
+// Regional base prices (AI baseline before market adjustment) - 50円単位
 const REGIONAL_BASE_PRICES: Record<string, Record<BedroomCluster, { normal: number; peak: number }>> = {
   // Okinawa (xn prefix geohashes)
   'xn': {
-    '1': { normal: 4500, peak: 5500 },
-    '2': { normal: 6000, peak: 7500 },
-    '3': { normal: 8000, peak: 10000 },
-    '4plus': { normal: 11000, peak: 14000 },
+    '1': { normal: 4450, peak: 5450 },
+    '2': { normal: 5950, peak: 7450 },
+    '3': { normal: 7950, peak: 9950 },
+    '4plus': { normal: 10950, peak: 13950 },
   },
   // Tokyo (xn2 prefix)
   'xn2': {
-    '1': { normal: 5000, peak: 6000 },
-    '2': { normal: 7000, peak: 8500 },
-    '3': { normal: 9000, peak: 11000 },
-    '4plus': { normal: 12000, peak: 15000 },
+    '1': { normal: 4950, peak: 5950 },
+    '2': { normal: 6950, peak: 8450 },
+    '3': { normal: 8950, peak: 10950 },
+    '4plus': { normal: 11950, peak: 14950 },
   },
   // Osaka (xn0 prefix)
   'xn0': {
-    '1': { normal: 4500, peak: 5500 },
-    '2': { normal: 6500, peak: 8000 },
-    '3': { normal: 8500, peak: 10500 },
-    '4plus': { normal: 11000, peak: 14000 },
+    '1': { normal: 4450, peak: 5450 },
+    '2': { normal: 6450, peak: 7950 },
+    '3': { normal: 8450, peak: 10450 },
+    '4plus': { normal: 10950, peak: 13950 },
   },
   // Default (fallback)
   'default': {
-    '1': { normal: 4500, peak: 5500 },
-    '2': { normal: 6000, peak: 7500 },
-    '3': { normal: 8000, peak: 10000 },
-    '4plus': { normal: 10000, peak: 13000 },
+    '1': { normal: 4450, peak: 5450 },
+    '2': { normal: 5950, peak: 7450 },
+    '3': { normal: 7950, peak: 9950 },
+    '4plus': { normal: 9950, peak: 12950 },
   },
 };
 
@@ -283,15 +285,26 @@ interface MarketPriceResult {
   recommendation: string;
 }
 
+// 物件詳細情報（価格計算用）
+interface PropertyDetails {
+  bathrooms?: number;
+  maxGuests?: number;
+  propertyType?: string;  // 'villa' | 'house' | 'apartment' | 'studio' など
+  hasPool?: boolean;
+  hasHotTub?: boolean;
+}
+
 /**
  * Calculate market-adjusted price for a property
  * Uses DEX-like auto-adjustment based on actual market behavior
+ * Enhanced with property details for more accurate pricing
  */
 async function calculateMarketPrice(
   lat: number,
   lng: number,
   bedrooms: number,
-  targetDate?: Date
+  targetDate?: Date,
+  propertyDetails?: PropertyDetails
 ): Promise<MarketPriceResult> {
   const geohash = encodeGeohash(lat, lng, 4);
   const bedroomCluster = getBedroomCluster(bedrooms);
@@ -299,7 +312,81 @@ async function calculateMarketPrice(
   const regionId = getMarketRegionId(geohash, bedroomCluster, seasonType);
 
   // Get AI baseline price
-  const basePrice = getRegionalBasePrice(geohash, bedroomCluster, seasonType);
+  let basePrice = getRegionalBasePrice(geohash, bedroomCluster, seasonType);
+
+  // ========== 物件詳細による価格調整 ==========
+  let detailAdjustment = 1.0;
+  const adjustmentReasons: string[] = [];
+
+  if (propertyDetails) {
+    // 1. バスルーム数による調整（2つ目以降、1つにつき+3%）
+    const bathrooms = propertyDetails.bathrooms || 1;
+    if (bathrooms > 1) {
+      const bathroomBonus = (bathrooms - 1) * 0.03;
+      detailAdjustment += bathroomBonus;
+      adjustmentReasons.push(`バスルーム${bathrooms}室(+${Math.round(bathroomBonus * 100)}%)`);
+    }
+
+    // 2. 最大ゲスト数による調整（5人目以降、1人につき+1.5%）
+    const maxGuests = propertyDetails.maxGuests || 4;
+    if (maxGuests > 4) {
+      const guestBonus = (maxGuests - 4) * 0.015;
+      detailAdjustment += guestBonus;
+      adjustmentReasons.push(`大人数対応${maxGuests}名(+${Math.round(guestBonus * 100)}%)`);
+    }
+
+    // 3. 物件タイプによる調整
+    const propertyType = (propertyDetails.propertyType || '').toLowerCase();
+    if (propertyType.includes('villa') || propertyType.includes('ヴィラ')) {
+      detailAdjustment += 0.12;
+      adjustmentReasons.push('ヴィラ(+12%)');
+    } else if (propertyType.includes('house') || propertyType.includes('一軒家') || propertyType.includes('戸建')) {
+      detailAdjustment += 0.08;
+      adjustmentReasons.push('一軒家(+8%)');
+    } else if (propertyType.includes('studio') || propertyType.includes('ワンルーム')) {
+      detailAdjustment -= 0.05;
+      adjustmentReasons.push('ワンルーム(-5%)');
+    }
+
+    // 4. プール・ジャグジーによる調整
+    if (propertyDetails.hasPool) {
+      detailAdjustment += 0.15;
+      adjustmentReasons.push('プール(+15%)');
+    }
+    if (propertyDetails.hasHotTub) {
+      detailAdjustment += 0.08;
+      adjustmentReasons.push('ジャグジー(+8%)');
+    }
+  }
+
+  // 5. 曜日による調整（土日チェックアウトは+5%）
+  if (targetDate) {
+    const dayOfWeek = targetDate.getDay();
+    if (dayOfWeek === 0 || dayOfWeek === 6) {  // 日曜 or 土曜
+      detailAdjustment += 0.05;
+      adjustmentReasons.push('週末(+5%)');
+    }
+
+    // 6. 特別期間（ゴールデンウィーク、お盆、年末年始）
+    const month = targetDate.getMonth() + 1;
+    const date = targetDate.getDate();
+    const isGoldenWeek = month === 5 && date >= 1 && date <= 6;
+    const isObon = month === 8 && date >= 10 && date <= 16;
+    const isNewYear = (month === 12 && date >= 28) || (month === 1 && date <= 4);
+
+    if (isGoldenWeek || isObon || isNewYear) {
+      detailAdjustment += 0.10;
+      const periodName = isGoldenWeek ? 'GW' : isObon ? 'お盆' : '年末年始';
+      adjustmentReasons.push(`${periodName}(+10%)`);
+    }
+  }
+
+  // 調整係数を適用（最大+50%、最小-20%に制限）
+  detailAdjustment = Math.max(0.8, Math.min(1.5, detailAdjustment));
+  basePrice = Math.round(basePrice * detailAdjustment);
+
+  console.log(`[calculateMarketPrice] Detail adjustments: ${adjustmentReasons.join(', ') || 'none'} → factor=${detailAdjustment.toFixed(2)}`);
+  // ========== 物件詳細調整ここまで ==========
 
   // Try to get market adjustment data
   const marketDoc = await db.collection('marketPricingRegions').doc(regionId).get();
@@ -316,43 +403,48 @@ async function calculateMarketPrice(
     // Confidence based on sample count (max 0.95 at 50+ samples)
     confidence = Math.min(0.95, 0.3 + (sampleCount * 0.013));
   } else {
-    // No regional data - try to get nearby region data
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const bounds = decodeGeohashBounds(geohash);
+    // No regional data - try to get nearby region data (with fallback if index not ready)
+    try {
+      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const bounds = decodeGeohashBounds(geohash);
 
-    // Query tasks in this geographic area
-    const nearbyTasksSnapshot = await db
-      .collection('tasks')
-      .where('status', '==', 'completed')
-      .where('createdAt', '>=', Timestamp.fromDate(thirtyDaysAgo))
-      .limit(100)
-      .get();
+      // Query tasks in this geographic area
+      const nearbyTasksSnapshot = await db
+        .collection('tasks')
+        .where('status', '==', 'completed')
+        .where('createdAt', '>=', Timestamp.fromDate(thirtyDaysAgo))
+        .limit(100)
+        .get();
 
-    // Filter by geo bounds and bedroom cluster
-    const relevantTasks = nearbyTasksSnapshot.docs.filter(doc => {
-      const data = doc.data();
-      const taskLat = data.geo?._latitude || data.geo?.latitude;
-      const taskLng = data.geo?._longitude || data.geo?.longitude;
-      const taskBedrooms = data.bedrooms || 2;
+      // Filter by geo bounds and bedroom cluster
+      const relevantTasks = nearbyTasksSnapshot.docs.filter(doc => {
+        const data = doc.data();
+        const taskLat = data.geo?.lat || data.geo?._latitude || data.geo?.latitude;
+        const taskLng = data.geo?.lng || data.geo?._longitude || data.geo?.longitude;
+        const taskBedrooms = data.bedrooms || 2;
 
-      // Check if within geo bounds (roughly 20km)
-      const inBounds = taskLat >= bounds.minLat && taskLat <= bounds.maxLat &&
-                       taskLng >= bounds.minLng && taskLng <= bounds.maxLng;
+        // Check if within geo bounds (roughly 20km)
+        const inBounds = taskLat >= bounds.minLat && taskLat <= bounds.maxLat &&
+                         taskLng >= bounds.minLng && taskLng <= bounds.maxLng;
 
-      // Check if similar property size (same cluster)
-      const sameCluster = getBedroomCluster(taskBedrooms) === bedroomCluster;
+        // Check if similar property size (same cluster)
+        const sameCluster = getBedroomCluster(taskBedrooms) === bedroomCluster;
 
-      return inBounds && sameCluster;
-    });
+        return inBounds && sameCluster;
+      });
 
-    if (relevantTasks.length > 0) {
-      const prices = relevantTasks.map(doc => doc.data().pricing?.amount || 0).filter(p => p > 0);
-      if (prices.length > 0) {
-        const avgPrice = prices.reduce((a, b) => a + b, 0) / prices.length;
-        adjustmentFactor = avgPrice / basePrice;
-        sampleCount = prices.length;
-        confidence = Math.min(0.8, 0.3 + (sampleCount * 0.02));
+      if (relevantTasks.length > 0) {
+        const prices = relevantTasks.map(doc => doc.data().pricing?.amount || 0).filter(p => p > 0);
+        if (prices.length > 0) {
+          const avgPrice = prices.reduce((a, b) => a + b, 0) / prices.length;
+          adjustmentFactor = avgPrice / basePrice;
+          sampleCount = prices.length;
+          confidence = Math.min(0.8, 0.3 + (sampleCount * 0.02));
+        }
       }
+    } catch (queryError) {
+      // Index might not be ready yet, use default values
+      console.log('[calculateMarketPrice] Fallback to default price (index may be building):', queryError);
     }
   }
 
@@ -585,12 +677,28 @@ export const applyLatestPriceToTask = onCall(
         throw new HttpsError('failed-precondition', 'Can only update draft or open tasks');
       }
 
-      // 位置情報を取得
-      const lat = task.geo?._latitude || task.geo?.latitude;
-      const lng = task.geo?._longitude || task.geo?.longitude;
+      // 位置情報を取得（複数形式に対応）
+      let lat = task.geo?.lat || task.geo?._latitude || task.geo?.latitude;
+      let lng = task.geo?.lng || task.geo?._longitude || task.geo?.longitude;
 
-      if (!lat || !lng) {
-        throw new HttpsError('failed-precondition', 'Task has no location data');
+      // タスクに位置情報がない場合、物件から取得
+      if (!lat || !lng || (lat === 0 && lng === 0)) {
+        const propertyDoc = await db.collection('registeredProperties').doc(task.propertyId).get();
+        if (propertyDoc.exists) {
+          const property = propertyDoc.data()!;
+          lat = property.geo?.lat || property.location?._latitude || property.location?.latitude || property.location?.lat;
+          lng = property.geo?.lng || property.location?._longitude || property.location?.longitude || property.location?.lng;
+
+          // タスクのgeoを更新
+          if (lat && lng && !(lat === 0 && lng === 0)) {
+            await taskRef.update({ geo: { lat, lng } });
+            console.log(`[applyLatestPriceToTask] Updated task geo from property: ${lat}, ${lng}`);
+          }
+        }
+      }
+
+      if (!lat || !lng || (lat === 0 && lng === 0)) {
+        throw new HttpsError('failed-precondition', 'Task has no valid location data');
       }
 
       // タスクの予定日を取得
@@ -600,39 +708,45 @@ export const applyLatestPriceToTask = onCall(
       // 最新の市場価格を計算
       const marketPrice = await calculateMarketPrice(lat, lng, bedrooms, scheduledDate);
 
-      // 50円単位でラウンドされた価格
-      const newPrice = marketPrice.adjustedPrice;
+      // 市場相場（これを基準に比較する）
+      const marketAvg = marketPrice.adjustedPrice;
 
-      // 価格評価を再計算
+      // 現在の価格を維持（相場ボタンは相場を更新するが、価格は変更しない）
+      // ユーザーが手動で価格を設定している場合はそれを尊重
+      const currentPrice = task.pricing?.amount || marketAvg;
+
+      // 価格評価を再計算（現在価格 vs 市場相場）
       let priceRating = 3;
-      const ratio = newPrice / marketPrice.adjustedPrice;
-      if (ratio >= 1.3) priceRating = 5;
-      else if (ratio >= 1.1) priceRating = 4;
-      else if (ratio >= 0.9) priceRating = 3;
-      else if (ratio >= 0.7) priceRating = 2;
-      else priceRating = 1;
+      const ratio = currentPrice / marketAvg;
+      if (ratio >= 1.3) priceRating = 5;      // 30%以上高い = お宝
+      else if (ratio >= 1.1) priceRating = 4; // 10-30%高い = 好条件
+      else if (ratio >= 0.9) priceRating = 3; // ±10% = 標準
+      else if (ratio >= 0.7) priceRating = 2; // 10-30%低い = お手軽
+      else priceRating = 1;                   // 30%以上低い
 
-      // タスクを更新
+      console.log(`[applyLatestPriceToTask] Price: ¥${currentPrice}, Market: ¥${marketAvg}, Ratio: ${ratio.toFixed(2)}, Rating: ${priceRating}`);
+
+      // タスクを更新（価格は変更せず、相場とpriceRatingのみ更新）
       await taskRef.update({
-        'pricing.amount': newPrice,
-        marketAverage: newPrice,
+        marketAverage: marketAvg,
         aiSuggestedPrice: marketPrice.basePrice,
         priceRating,
         priceLastUpdatedAt: Timestamp.now(),
         updatedAt: Timestamp.now(),
       });
 
-      console.log(`[applyLatestPriceToTask] Task ${taskId} updated: ¥${task.pricing?.amount} → ¥${newPrice}`);
+      console.log(`[applyLatestPriceToTask] Task ${taskId} market updated: ¥${marketAvg}, priceRating: ${priceRating}`);
 
       return {
         success: true,
         taskId,
-        previousPrice: task.pricing?.amount,
-        newPrice,
-        marketAverage: marketPrice.adjustedPrice,
+        previousPrice: currentPrice,
+        newPrice: currentPrice, // 価格は変更しない
+        marketAverage: marketAvg,
         priceRange: marketPrice.priceRange,
         seasonType: marketPrice.seasonType,
         confidence: marketPrice.confidence,
+        priceRating,
       };
     } catch (error) {
       console.error('[applyLatestPriceToTask] Error:', error);
@@ -1562,15 +1676,15 @@ export const startCleaningWithCredit = onCall(
         'payment.authorizedAt': now,
       });
 
-      // 玄関写真をcleaningPhotosコレクションにも保存
+      // 玄関写真をcleaningPhotosコレクションにも保存（到着確認用）
       if (entrancePhotoUrl) {
         await db.collection('cleaningPhotos').add({
           taskId: taskId,
           propertyId: task.propertyId,
           uploadedBy: crewId,
           url: entrancePhotoUrl,
-          area: 'entrance',
-          photoType: 'arrival',
+          area: 'arrival', // 'entrance' ではなく 'arrival' に変更（内玄関と区別）
+          type: 'arrival', // 到着確認写真
           createdAt: now,
           updatedAt: now,
         });
@@ -1617,14 +1731,58 @@ export const startCleaningWithCredit = onCall(
 // Task Cancel & Auto-Repost Logic
 // ============================================
 
+// キャンセル理由の型
+type CancellationReason =
+  | 'grace_period'
+  | 'guest_present'
+  | 'property_issue'
+  | 'personal_emergency'
+  | 'host_schedule_change'
+  | 'other';
+
+// 補償金額の計算
+const MIN_COMPENSATION = 2000;
+const COMPENSATION_RATE_PROPERTY_ISSUE = 0.20;
+const COMPENSATION_RATE_HOST_EARLY = 0.20;
+const COMPENSATION_RATE_HOST_LATE = 0.50;
+
+function calculateCompensation(
+  taskAmount: number,
+  cancelledBy: 'crew' | 'host',
+  reason: CancellationReason,
+  hoursUntilStart?: number
+): number {
+  if (reason === 'grace_period') return 0;
+  if (cancelledBy === 'crew' && reason === 'personal_emergency') return 0;
+
+  if (cancelledBy === 'crew' && (reason === 'guest_present' || reason === 'property_issue')) {
+    return Math.max(Math.round(taskAmount * COMPENSATION_RATE_PROPERTY_ISSUE), MIN_COMPENSATION);
+  }
+
+  if (cancelledBy === 'host') {
+    if (hoursUntilStart !== undefined && hoursUntilStart >= 24) {
+      return Math.max(Math.round(taskAmount * COMPENSATION_RATE_HOST_EARLY), MIN_COMPENSATION);
+    }
+    return Math.round(taskAmount * COMPENSATION_RATE_HOST_LATE);
+  }
+
+  return 0;
+}
+
 export const cancelTask = onCall(
   { region: 'asia-northeast1', secrets: [stripeSecretKey] },
-  async (request: CallableRequest<{ taskId: string; reason: string; cancelledBy: 'crew' | 'host' }>) => {
+  async (request: CallableRequest<{
+    taskId: string;
+    reason: CancellationReason;
+    reasonText?: string;
+    cancelledBy: 'crew' | 'host';
+    evidencePhotos?: string[];
+  }>) => {
     if (!request.auth) {
       throw new HttpsError('unauthenticated', 'User must be authenticated');
     }
 
-    const { taskId, reason, cancelledBy } = request.data;
+    const { taskId, reason, reasonText, cancelledBy, evidencePhotos } = request.data;
     const userId = request.auth.uid;
 
     try {
@@ -1653,78 +1811,216 @@ export const cancelTask = onCall(
       const elapsedMs = now.toDate().getTime() - matchedAt.getTime();
       const isGracePeriod = elapsedMs < GRACE_PERIOD_MS;
 
+      // 作業開始までの時間を計算（ホストキャンセル用）
+      let hoursUntilStart: number | undefined;
+      if (cancelledBy === 'host' && task.scheduledDate && task.cleaningStartTime) {
+        const scheduledDate = task.scheduledDate.toDate();
+        const [hours, minutes] = (task.cleaningStartTime as string).split(':').map(Number);
+        scheduledDate.setHours(hours || 11, minutes || 0, 0, 0);
+        hoursUntilStart = (scheduledDate.getTime() - now.toDate().getTime()) / (1000 * 60 * 60);
+      }
+
+      // 補償金額を計算
+      const effectiveReason = isGracePeriod ? 'grace_period' : reason;
+      const taskAmount = task.pricing?.amount || 0;
+      const compensationAmount = calculateCompensation(taskAmount, cancelledBy, effectiveReason, hoursUntilStart);
+      const compensationPaidTo = cancelledBy === 'host' ? 'crew' : (compensationAmount > 0 ? 'crew' : undefined);
+
+      console.log(`[cancelTask] Compensation calculation: amount=${taskAmount}, cancelledBy=${cancelledBy}, reason=${effectiveReason}, hours=${hoursUntilStart}, compensation=${compensationAmount}`);
+
       // Payment Intent キャンセル
+      let paymentIntentCancelled = false;
       if (task.payment?.stripePaymentIntentId) {
         try {
           await getStripe().paymentIntents.cancel(task.payment.stripePaymentIntentId);
+          paymentIntentCancelled = true;
+          console.log(`[cancelTask] Payment intent cancelled: ${task.payment.stripePaymentIntentId}`);
         } catch (e) {
           console.warn('[cancelTask] Failed to cancel payment intent:', e);
         }
       }
 
-      // ペナルティ処理
+      // 補償金の支払い処理（クルーへの支払い）
+      if (compensationAmount > 0 && compensationPaidTo === 'crew' && task.assignedCrewId) {
+        try {
+          // クルーのStripeアカウントを取得
+          const crewDoc = await db.collection('users').doc(task.assignedCrewId).get();
+          const crewStripeAccountId = crewDoc.data()?.stripeAccountId;
+
+          if (crewStripeAccountId) {
+            // Stripeで直接送金（Connect Transfer）
+            const transfer = await getStripe().transfers.create({
+              amount: compensationAmount,
+              currency: 'jpy',
+              destination: crewStripeAccountId,
+              metadata: {
+                taskId: taskId,
+                type: 'cancellation_compensation',
+                cancelledBy: cancelledBy,
+                reason: effectiveReason,
+              },
+            });
+            console.log(`[cancelTask] Compensation transfer created: ${transfer.id}, amount: ¥${compensationAmount}`);
+          } else {
+            // Stripeアカウントがない場合はクレジットとして付与
+            const crewRef = db.collection('users').doc(task.assignedCrewId);
+            const currentBalance = crewDoc.data()?.creditBalance?.amount || 0;
+            await crewRef.update({
+              'creditBalance.amount': currentBalance + compensationAmount,
+              'creditBalance.lastUpdatedAt': now,
+            });
+
+            // クレジット取引履歴を記録
+            await db.collection('creditTransactions').add({
+              userId: task.assignedCrewId,
+              type: 'referral_bonus', // 汎用ボーナスとして記録
+              amount: compensationAmount,
+              balanceAfter: currentBalance + compensationAmount,
+              description: cancelledBy === 'host'
+                ? `ホスト都合キャンセル補償（タスクID: ${taskId}）`
+                : `物件問題による出動手当（タスクID: ${taskId}）`,
+              relatedTaskId: taskId,
+              createdAt: now,
+            });
+            console.log(`[cancelTask] Compensation added as credit: ¥${compensationAmount}`);
+          }
+
+          // 補償通知をクルーに送信
+          await db.collection('notifications').add({
+            userId: task.assignedCrewId,
+            type: 'payment_received',
+            title: '補償金が支払われました',
+            body: `キャンセルに伴い、¥${compensationAmount.toLocaleString()}の補償金が支払われました。`,
+            data: { taskId },
+            read: false,
+            createdAt: now,
+          });
+
+          await sendPushNotification(task.assignedCrewId, {
+            title: '💰 補償金支払い',
+            body: `¥${compensationAmount.toLocaleString()}の補償金が支払われました`,
+            data: { taskId, type: 'compensation_paid' },
+          });
+        } catch (e) {
+          console.error('[cancelTask] Failed to process compensation:', e);
+          // 補償処理が失敗してもキャンセル自体は続行
+        }
+      }
+
+      // ペナルティ処理（クルーの個人都合キャンセルの場合）
       let penaltyApplied = false;
-      if (cancelledBy === 'crew' && !isGracePeriod) {
+      if (cancelledBy === 'crew' && !isGracePeriod && reason === 'personal_emergency') {
         penaltyApplied = true;
         const crewRef = db.collection('users').doc(task.assignedCrewId);
         await crewRef.update({
           'stats.rating_avg': FieldValue.increment(-CANCEL_RATING_PENALTY),
           'stats.cancel_count': FieldValue.increment(1),
-          updatedAt: Timestamp.now(),
+          updatedAt: now,
         });
         console.log(`[cancelTask] Applied penalty to crew ${task.assignedCrewId}`);
       }
 
-      // 再募集
+      // タスクの更新（クルーキャンセルの場合は再募集、ホストキャンセルの場合はキャンセル状態）
+      const newStatus = cancelledBy === 'host' ? 'cancelled' : 'open';
       const updateData: Record<string, unknown> = {
-        status: 'open',
+        status: newStatus,
         assignedCrewId: null,
         matchedAt: null,
-        is_emergency: !isGracePeriod,
-        repostedCount: FieldValue.increment(1),
+        startedAt: null,
+        entrancePhotoUrl: null,
+        startLocation: null,
         cancelInfo: {
           cancelledAt: now,
           cancelledBy: cancelledBy,
-          reason: reason || 'No reason provided',
+          reason: effectiveReason,
+          reasonText: reasonText || undefined,
           wasGracePeriod: isGracePeriod,
-          penaltyApplied: penaltyApplied,
+          compensationAmount: compensationAmount,
+          compensationPaidTo: compensationPaidTo,
+          paymentIntentCancelled: paymentIntentCancelled,
+          evidencePhotos: evidencePhotos || [],
         },
         'payment.stripePaymentIntentId': null,
         updatedAt: now,
       };
 
+      // クルーキャンセルの場合は再募集設定
+      if (cancelledBy === 'crew') {
+        updateData.is_emergency = !isGracePeriod;
+        updateData.repostedCount = FieldValue.increment(1);
+      }
+
       await taskRef.update(updateData);
 
-      // DB通知
-      await db.collection('notifications').add({
-        userId: task.hostId,
-        type: 'task_reposted',
-        title: '案件が再募集されました',
-        body: isGracePeriod
-          ? 'Crewがキャンセルしたため、案件を再募集中です。'
-          : '⚠️ 緊急: Crewがキャンセルしたため、緊急案件として再募集中です。',
-        data: { taskId: taskId },
-        read: false,
-        createdAt: now,
-      });
+      // 通知
+      if (cancelledBy === 'crew') {
+        // ホストへの通知（再募集）
+        const notificationBody = isGracePeriod
+          ? 'クルーがキャンセルしたため、案件を再募集中です。'
+          : reason === 'guest_present'
+            ? '⚠️ ゲストが滞在中のためクルーがキャンセルしました。確認の上、再募集してください。'
+            : '⚠️ 緊急: クルーがキャンセルしたため、緊急案件として再募集中です。';
 
-      // Push通知
-      await sendPushNotification(task.hostId, {
-        title: isGracePeriod ? '🔄 再募集中' : '🚨 緊急再募集',
-        body: isGracePeriod
-          ? 'Crewがキャンセルしました。再募集中です。'
-          : '緊急！Crewがキャンセルしました。緊急案件として再募集中。',
-        data: { taskId, type: 'task_reposted' },
-      });
+        await db.collection('notifications').add({
+          userId: task.hostId,
+          type: 'task_reposted',
+          title: '案件が再募集されました',
+          body: notificationBody,
+          data: { taskId },
+          read: false,
+          createdAt: now,
+        });
 
-      console.log(`[cancelTask] Task ${taskId} cancelled and reposted. Grace period: ${isGracePeriod}`);
+        await sendPushNotification(task.hostId, {
+          title: isGracePeriod ? '🔄 再募集中' : '🚨 緊急再募集',
+          body: notificationBody,
+          data: { taskId, type: 'task_reposted' },
+        });
+      } else {
+        // クルーへの通知（ホストキャンセル）
+        if (task.assignedCrewId) {
+          const compensationMsg = compensationAmount > 0
+            ? `補償金¥${compensationAmount.toLocaleString()}が支払われます。`
+            : '';
+
+          await db.collection('notifications').add({
+            userId: task.assignedCrewId,
+            type: 'task_cancelled',
+            title: '案件がキャンセルされました',
+            body: `ホストの都合により案件がキャンセルされました。${compensationMsg}`,
+            data: { taskId },
+            read: false,
+            createdAt: now,
+          });
+
+          await sendPushNotification(task.assignedCrewId, {
+            title: '❌ 案件キャンセル',
+            body: `ホストの都合により案件がキャンセルされました。${compensationMsg}`,
+            data: { taskId, type: 'task_cancelled' },
+          });
+        }
+      }
+
+      // チャットスレッドのステータス更新
+      const chatThreadRef = db.collection('chatThreads').doc(taskId);
+      const chatThreadDoc = await chatThreadRef.get();
+      if (chatThreadDoc.exists) {
+        await chatThreadRef.update({
+          taskStatus: newStatus,
+          updatedAt: now,
+        });
+      }
+
+      console.log(`[cancelTask] Task ${taskId} cancelled. Status: ${newStatus}, Compensation: ¥${compensationAmount}`);
 
       return {
         success: true,
         wasGracePeriod: isGracePeriod,
         penaltyApplied: penaltyApplied,
-        newStatus: 'open',
-        isEmergency: !isGracePeriod,
+        compensationAmount: compensationAmount,
+        compensationPaidTo: compensationPaidTo,
+        newStatus: newStatus,
+        isEmergency: cancelledBy === 'crew' && !isGracePeriod,
       };
     } catch (error) {
       console.error('[cancelTask] Error:', error);
@@ -1764,23 +2060,34 @@ export const publishTask = onCall(
     try {
       const now = Timestamp.now();
 
-      // 物件情報から部屋数を取得（入力がなければ）
+      // 物件情報から部屋数と詳細を取得（入力がなければ）
       let bedrooms = inputBedrooms || 2;
-      if (!inputBedrooms && propertyId) {
-        const propertyDoc = await db.collection('properties').doc(propertyId).get();
+      let propertyDetails: PropertyDetails = {};
+
+      if (propertyId) {
+        // registeredPropertiesコレクションから物件情報を取得
+        const propertyDoc = await db.collection('registeredProperties').doc(propertyId).get();
         if (propertyDoc.exists) {
-          bedrooms = propertyDoc.data()?.bedrooms || 2;
+          const propData = propertyDoc.data();
+          bedrooms = propData?.bedrooms || inputBedrooms || 2;
+          propertyDetails = {
+            bathrooms: propData?.bathrooms,
+            maxGuests: propData?.maxGuests,
+            propertyType: propData?.propertyType,
+            hasPool: propData?.amenities?.some((a: string) => a.toLowerCase().includes('pool') || a.includes('プール')),
+            hasHotTub: propData?.amenities?.some((a: string) => a.toLowerCase().includes('hot tub') || a.toLowerCase().includes('jacuzzi') || a.includes('ジャグジー')),
+          };
         }
       }
 
-      // サーバー側で市場価格を計算（位置情報、部屋数、季節を考慮）
+      // サーバー側で市場価格を計算（位置情報、部屋数、季節、物件詳細を考慮）
       const targetDate = new Date(scheduledDate);
       let marketAverage = pricing.amount;
       let aiSuggestedPrice = pricing.amount;
 
       if (geo.lat && geo.lng) {
         try {
-          const marketPrice = await calculateMarketPrice(geo.lat, geo.lng, bedrooms, targetDate);
+          const marketPrice = await calculateMarketPrice(geo.lat, geo.lng, bedrooms, targetDate, propertyDetails);
           marketAverage = marketPrice.adjustedPrice;
           aiSuggestedPrice = marketPrice.basePrice;
           console.log(`[publishTask] Market price calculated: AI=${aiSuggestedPrice}, Market=${marketAverage}, Listed=${pricing.amount}`);
@@ -1924,18 +2231,24 @@ export const matchTask = onCall(
       });
 
       // チャットスレッド作成
-      const propertyDoc = await db.collection('properties').doc(task.propertyId).get();
-      const property = propertyDoc.data();
+      // タスクに保存されているpropertyNameを優先的に使用
+      const propertyName = task.propertyName || '物件';
+
+      // ホスト情報を取得
+      const hostDoc = await db.collection('users').doc(task.hostId).get();
+      const host = hostDoc.data();
 
       await db.collection('chatThreads').doc(taskId).set({
         id: taskId,
         taskId: taskId,
         propertyId: task.propertyId,
-        propertyName: property?.name || '物件名不明',
+        propertyName: propertyName,
         hostId: task.hostId,
+        hostName: host?.profile?.displayName || 'オーナー',
+        hostAvatar: host?.profile?.pictureUrl || host?.profile?.avatarUrl || null,
         crewId: crewId,
         crewName: crew.profile?.displayName || 'クルー',
-        crewAvatar: crew.profile?.avatarUrl || null,
+        crewAvatar: crew.profile?.pictureUrl || crew.profile?.avatarUrl || null,
         taskDate: task.scheduledDate,
         taskStatus: 'matched',
         lastMessage: null,
@@ -2016,12 +2329,25 @@ export const onTaskStatusChanged = onDocumentUpdated(
 // ============================================
 
 const CLEANING_ANALYSIS_PROMPT = `
-あなたは民泊清掃の品質管理AIです。以下の清掃完了写真を分析してください。
+あなたは民泊清掃の品質管理AIです。以下の清掃完了写真を分析し、オーナーに詳細なレポートを提供してください。
+
+## 重要: 必要なエリアの確認
+民泊清掃では以下のエリアすべての写真が必要です:
+- キッチン（シンク、コンロ、冷蔵庫内部）
+- 浴室/トイレ（便器、洗面台、シャワー/浴槽）
+- リビング/寝室（ベッド、ソファ、床）
+- 入口/玄関
+- ゴミ箱（空であること）
+
+**同じ場所から撮影された類似写真が多い場合や、明らかに清掃対象外の場所の写真ばかりの場合は、completenessを大幅に減点してください（1-2点）。**
 
 ## 評価基準
-1. **清潔さ (cleanliness)**: ゴミ、汚れ、ホコリがないか
-2. **完全性 (completeness)**: ベッドメイキング、タオル配置、アメニティ補充
-3. **細部への配慮 (attention_to_detail)**: 角や隙間の清掃、整頓状態
+1. **清潔さ (cleanliness)**: ゴミ、汚れ、ホコリがないか（1-5点）
+2. **完全性 (completeness)**: 必要なエリアがすべて撮影されているか（1-5点）
+   - 複数エリアが欠けている: 1-2点
+   - 一部エリアが欠けている: 3点
+   - すべてのエリアが含まれる: 4-5点
+3. **細部への配慮 (attention_to_detail)**: 角や隙間の清掃、整頓状態（1-5点）
 
 ## 回答フォーマット（JSON）
 {
@@ -2031,15 +2357,24 @@ const CLEANING_ANALYSIS_PROMPT = `
     "completeness": 1-5,
     "attention_to_detail": 1-5
   },
-  "issues": ["問題点があれば記載"],
-  "feedback": "総合コメント"
+  "scoreReasons": {
+    "cleanliness": "このスコアの理由（例：床にゴミが残っている、全体的に清潔など）",
+    "completeness": "このスコアの理由（例：キッチンと浴室の写真があるが寝室がない、など）",
+    "attention_to_detail": "このスコアの理由（例：角の埃が目立つ、整頓が行き届いているなど）"
+  },
+  "detectedAreas": ["検出されたエリア（例：キッチン、浴室、リビング）"],
+  "missingAreas": ["不足しているエリア（例：寝室、玄関）"],
+  "issues": ["具体的な問題点（例：シンクに水垢が残っている）"],
+  "positivePoints": ["良かった点（例：ベッドメイキングが丁寧）"],
+  "feedback": "オーナー向け総合コメント（100文字程度）",
+  "crewFeedback": "クルー向けアドバイス（改善点があれば）"
 }
 
 ## 判定基準
-- 平均スコア4.0以上: approved = true
-- 平均スコア4.0未満 または 重大な問題: approved = false
+- 平均スコア4.0以上かつ全エリア撮影: approved = true
+- 平均スコア4.0未満、重大な問題、または必要エリアの撮影漏れ: approved = false
 
-写真を分析し、上記のJSON形式で回答してください。
+写真を分析し、上記のJSON形式で回答してください。必ず写真の多様性（異なるエリアが含まれているか）を確認してください。
 `;
 
 export const analyzeCleaningReport = onCall(
@@ -2167,20 +2502,50 @@ export const analyzeCleaningReport = onCall(
         (analysisData.scores.cleanliness +
           analysisData.scores.completeness +
           analysisData.scores.attention_to_detail) / 3;
+      const overallScore = Math.round(avgScore * 20); // 1-5 → 20-100 に変換
 
       const analysisResult = {
         taskId,
         status: analysisData.approved ? 'approved' : 'rejected',
+        overallScore, // 100点満点のスコア
         quality: {
           overall: Math.round(avgScore * 10) / 10,
           cleanliness: analysisData.scores.cleanliness,
           completeness: analysisData.scores.completeness,
           attention_to_detail: analysisData.scores.attention_to_detail,
         },
+        scoreReasons: analysisData.scoreReasons || {},
+        detectedAreas: analysisData.detectedAreas || [],
+        missingAreas: analysisData.missingAreas || [],
         issues: analysisData.issues || [],
+        positivePoints: analysisData.positivePoints || [],
         feedback: analysisData.feedback,
+        crewFeedback: analysisData.crewFeedback || '',
         analyzedAt: Timestamp.now(),
       };
+
+      // 詳細な分析結果を aiAnalysisResults コレクションに保存
+      const aiAnalysisDoc = await db.collection('aiAnalysisResults').add({
+        taskId,
+        hostId: task.hostId,
+        crewId: task.assignedCrewId,
+        overallScore,
+        approved: analysisData.approved,
+        areaScores: {
+          cleanliness: { score: analysisData.scores.cleanliness * 20, reason: analysisData.scoreReasons?.cleanliness || '' },
+          completeness: { score: analysisData.scores.completeness * 20, reason: analysisData.scoreReasons?.completeness || '' },
+          attention_to_detail: { score: analysisData.scores.attention_to_detail * 20, reason: analysisData.scoreReasons?.attention_to_detail || '' },
+        },
+        detectedAreas: analysisData.detectedAreas || [],
+        missingAreas: analysisData.missingAreas || [],
+        issues: analysisData.issues || [],
+        positivePoints: analysisData.positivePoints || [],
+        feedback: analysisData.feedback,
+        crewFeedback: analysisData.crewFeedback || '',
+        photoCount: imageUrls.length,
+        analyzedAt: Timestamp.now(),
+      });
+      console.log(`[analyzeCleaningReport] AI analysis saved: ${aiAnalysisDoc.id}`);
 
       // タスク更新 (taskRef と task は既に取得済み)
       if (analysisResult.status === 'approved') {
@@ -2197,6 +2562,7 @@ export const analyzeCleaningReport = onCall(
           status: 'completed',
           'payment.capturedAt': Timestamp.now(),
           analysis: analysisResult,
+          aiAnalysisId: aiAnalysisDoc.id,
           updatedAt: Timestamp.now(),
         });
 
@@ -2211,21 +2577,32 @@ export const analyzeCleaningReport = onCall(
           await awardReferralBonusIfEligible(task.assignedCrewId, taskId);
         }
 
+        // 詳細な通知メッセージ作成
+        const scoreEmoji = overallScore >= 80 ? '🌟' : overallScore >= 60 ? '👍' : '⚠️';
+        const positiveText = analysisData.positivePoints?.length > 0
+          ? `\n良かった点: ${analysisData.positivePoints[0]}`
+          : '';
+        const detailBody = `AI評価: ${overallScore}点${positiveText}\n${analysisData.feedback || ''}`;
+
         // 通知 (Host)
         await db.collection('notifications').add({
           userId: task.hostId,
           type: 'task_completed',
-          title: '清掃が完了しました',
-          body: 'AI品質チェックを通過し、清掃が完了しました。',
-          data: { taskId },
+          title: `${scoreEmoji} 清掃完了 - AI評価 ${overallScore}点`,
+          body: detailBody.substring(0, 200),
+          data: {
+            taskId,
+            aiAnalysisId: aiAnalysisDoc.id,
+            overallScore: String(overallScore),
+          },
           read: false,
           createdAt: Timestamp.now(),
         });
 
         await sendPushNotification(task.hostId, {
-          title: '✅ 清掃完了',
-          body: 'AI品質チェックを通過しました',
-          data: { taskId, type: 'task_completed' },
+          title: `${scoreEmoji} 清掃完了 - ${overallScore}点`,
+          body: analysisData.feedback || 'AI品質チェックを通過しました',
+          data: { taskId, type: 'task_completed', score: String(overallScore) },
         });
 
         // 通知 (Crew)
@@ -2252,23 +2629,53 @@ export const analyzeCleaningReport = onCall(
         await taskRef.update({
           status: 'in_progress',
           analysis: analysisResult,
+          aiAnalysisId: aiAnalysisDoc.id,
           updatedAt: Timestamp.now(),
         });
 
+        // オーナーにも却下の詳細を通知
+        const issueText = analysisResult.issues.length > 0
+          ? analysisResult.issues.join('、')
+          : '品質基準未達';
+        const missingText = analysisResult.missingAreas.length > 0
+          ? `\n不足エリア: ${analysisResult.missingAreas.join('、')}`
+          : '';
+
+        await db.collection('notifications').add({
+          userId: task.hostId,
+          type: 'review_rejected',
+          title: `⚠️ 清掃レポート要再提出 - ${overallScore}点`,
+          body: `問題点: ${issueText}${missingText}\nクルーに再提出を依頼しました。`,
+          data: {
+            taskId,
+            aiAnalysisId: aiAnalysisDoc.id,
+            overallScore: String(overallScore),
+          },
+          read: false,
+          createdAt: Timestamp.now(),
+        });
+
+        await sendPushNotification(task.hostId, {
+          title: `⚠️ 要再提出 - ${overallScore}点`,
+          body: `問題点: ${issueText}`,
+          data: { taskId, type: 'review_rejected', score: String(overallScore) },
+        });
+
         if (task.assignedCrewId) {
+          const crewMessage = analysisResult.crewFeedback || `問題点: ${issueText}`;
           await db.collection('notifications').add({
             userId: task.assignedCrewId,
             type: 'review_received',
-            title: '再提出が必要です',
-            body: `問題点: ${analysisResult.issues.join(', ') || '品質基準未達'}`,
-            data: { taskId },
+            title: `再提出が必要です - ${overallScore}点`,
+            body: crewMessage,
+            data: { taskId, aiAnalysisId: aiAnalysisDoc.id },
             read: false,
             createdAt: Timestamp.now(),
           });
 
           await sendPushNotification(task.assignedCrewId, {
             title: '⚠️ 再提出が必要',
-            body: '清掃レポートを再提出してください',
+            body: crewMessage.substring(0, 100),
             data: { taskId, type: 'review_required' },
           });
         }
@@ -2278,7 +2685,231 @@ export const analyzeCleaningReport = onCall(
       return analysisResult;
     } catch (error) {
       console.error('[analyzeCleaningReport] Error:', error);
+
+      // AI分析が失敗しても、タスクを完了させるフォールバック処理
+      console.log('[analyzeCleaningReport] Using fallback completion due to AI error');
+
+      try {
+        const taskRef = db.collection('tasks').doc(taskId);
+        const taskDoc = await taskRef.get();
+
+        if (taskDoc.exists) {
+          const task = taskDoc.data()!;
+
+          // デフォルトの分析結果
+          const fallbackResult = {
+            taskId,
+            status: 'approved',
+            quality: {
+              overall: 4.0,
+              cleanliness: 4,
+              completeness: 4,
+              attention_to_detail: 4,
+            },
+            issues: [],
+            feedback: 'AI分析が一時的に利用できませんでした。写真は正常に保存されています。',
+            analyzedAt: Timestamp.now(),
+            isFallback: true,
+          };
+
+          // Payment Capture
+          if (task.payment?.stripePaymentIntentId) {
+            try {
+              await getStripe().paymentIntents.capture(task.payment.stripePaymentIntentId);
+              console.log('[analyzeCleaningReport] Fallback: Payment captured successfully');
+            } catch (e) {
+              console.warn('[analyzeCleaningReport] Fallback: Failed to capture payment:', e);
+            }
+          }
+
+          // タスクを完了に更新
+          await taskRef.update({
+            status: 'completed',
+            'payment.capturedAt': Timestamp.now(),
+            analysis: fallbackResult,
+            updatedAt: Timestamp.now(),
+          });
+
+          // Crew統計更新
+          if (task.assignedCrewId) {
+            await db.collection('users').doc(task.assignedCrewId).update({
+              'stats.jobs_completed': FieldValue.increment(1),
+              updatedAt: Timestamp.now(),
+            });
+
+            await awardReferralBonusIfEligible(task.assignedCrewId, taskId);
+          }
+
+          // 通知 (Host)
+          await db.collection('notifications').add({
+            userId: task.hostId,
+            type: 'task_completed',
+            title: '清掃が完了しました',
+            body: '清掃が完了しました。写真をご確認ください。',
+            data: { taskId },
+            read: false,
+            createdAt: Timestamp.now(),
+          });
+
+          await sendPushNotification(task.hostId, {
+            title: '✅ 清掃完了',
+            body: '清掃が完了しました',
+            data: { taskId, type: 'task_completed' },
+          });
+
+          // 通知 (Crew)
+          if (task.assignedCrewId) {
+            const payout = task.payment?.crewPayout || task.pricing.amount;
+            await db.collection('notifications').add({
+              userId: task.assignedCrewId,
+              type: 'payment_received',
+              title: '報酬が確定しました',
+              body: `¥${payout.toLocaleString()}の報酬が確定しました。`,
+              data: { taskId, amount: String(payout) },
+              read: false,
+              createdAt: Timestamp.now(),
+            });
+
+            await sendPushNotification(task.assignedCrewId, {
+              title: '💰 報酬確定！',
+              body: `¥${payout.toLocaleString()}の報酬が確定しました`,
+              data: { taskId, amount: String(payout), type: 'payment_received' },
+            });
+          }
+
+          console.log(`[analyzeCleaningReport] Fallback completion successful for task: ${taskId}`);
+          return fallbackResult;
+        }
+      } catch (fallbackError) {
+        console.error('[analyzeCleaningReport] Fallback also failed:', fallbackError);
+      }
+
       throw new HttpsError('internal', 'Failed to analyze cleaning report');
+    }
+  }
+);
+
+// ============================================
+// Manual Task Completion (Host)
+// ============================================
+
+export const manualCompleteTask = onCall(
+  { region: 'asia-northeast1', secrets: [stripeSecretKey] },
+  async (request: CallableRequest<{ taskId: string }>) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'User must be authenticated');
+    }
+
+    const { taskId } = request.data;
+    const userId = request.auth.uid;
+
+    if (!taskId) {
+      throw new HttpsError('invalid-argument', 'taskId is required');
+    }
+
+    console.log(`[manualCompleteTask] Completing task: ${taskId} by user: ${userId}`);
+
+    try {
+      const taskRef = db.collection('tasks').doc(taskId);
+      const taskDoc = await taskRef.get();
+
+      if (!taskDoc.exists) {
+        throw new HttpsError('not-found', 'Task not found');
+      }
+
+      const task = taskDoc.data()!;
+
+      // ホストのみが手動完了できる
+      if (task.hostId !== userId) {
+        throw new HttpsError('permission-denied', 'Only the host can manually complete this task');
+      }
+
+      // reviewingまたはin_progressステータスのみ完了可能
+      if (!['reviewing', 'in_progress'].includes(task.status)) {
+        throw new HttpsError('failed-precondition', `Cannot complete task with status: ${task.status}`);
+      }
+
+      // デフォルトの分析結果
+      const manualResult = {
+        taskId,
+        status: 'approved',
+        quality: {
+          overall: 4.5,
+          cleanliness: 4.5,
+          completeness: 4.5,
+          attention_to_detail: 4.5,
+        },
+        issues: [],
+        feedback: 'ホストにより手動で承認されました。',
+        analyzedAt: Timestamp.now(),
+        isManualApproval: true,
+      };
+
+      // Payment Capture
+      if (task.payment?.stripePaymentIntentId) {
+        try {
+          await getStripe().paymentIntents.capture(task.payment.stripePaymentIntentId);
+          console.log('[manualCompleteTask] Payment captured successfully');
+        } catch (e) {
+          console.warn('[manualCompleteTask] Failed to capture payment:', e);
+        }
+      }
+
+      // タスクを完了に更新
+      await taskRef.update({
+        status: 'completed',
+        'payment.capturedAt': Timestamp.now(),
+        analysis: manualResult,
+        updatedAt: Timestamp.now(),
+      });
+
+      // Crew統計更新
+      if (task.assignedCrewId) {
+        await db.collection('users').doc(task.assignedCrewId).update({
+          'stats.jobs_completed': FieldValue.increment(1),
+          updatedAt: Timestamp.now(),
+        });
+
+        await awardReferralBonusIfEligible(task.assignedCrewId, taskId);
+      }
+
+      // 通知 (Host)
+      await db.collection('notifications').add({
+        userId: task.hostId,
+        type: 'task_completed',
+        title: '清掃が完了しました',
+        body: '清掃を手動で完了として承認しました。',
+        data: { taskId },
+        read: false,
+        createdAt: Timestamp.now(),
+      });
+
+      // 通知 (Crew)
+      if (task.assignedCrewId) {
+        const payout = task.payment?.crewPayout || task.pricing.amount;
+        await db.collection('notifications').add({
+          userId: task.assignedCrewId,
+          type: 'payment_received',
+          title: '報酬が確定しました',
+          body: `¥${payout.toLocaleString()}の報酬が確定しました。`,
+          data: { taskId, amount: String(payout) },
+          read: false,
+          createdAt: Timestamp.now(),
+        });
+
+        await sendPushNotification(task.assignedCrewId, {
+          title: '💰 報酬確定！',
+          body: `¥${payout.toLocaleString()}の報酬が確定しました`,
+          data: { taskId, amount: String(payout), type: 'payment_received' },
+        });
+      }
+
+      console.log(`[manualCompleteTask] Task ${taskId} completed successfully`);
+      return { success: true, taskId };
+    } catch (error) {
+      console.error('[manualCompleteTask] Error:', error);
+      if (error instanceof HttpsError) throw error;
+      throw new HttpsError('internal', 'Failed to complete task');
     }
   }
 );
@@ -3119,19 +3750,19 @@ export const startCleaning = onCall(
         'payment.authorizedAt': now,
       });
 
-      // 玄関写真をcleaningPhotosコレクションにも保存
+      // 玄関写真をcleaningPhotosコレクションにも保存（到着確認用）
       if (entrancePhotoUrl) {
         await db.collection('cleaningPhotos').add({
           taskId: taskId,
           propertyId: task.propertyId,
           uploadedBy: crewId,
           url: entrancePhotoUrl,
-          area: 'entrance',
-          photoType: 'arrival', // 到着時の写真
+          area: 'arrival', // 'entrance' ではなく 'arrival' に変更（内玄関と区別）
+          type: 'arrival', // 到着確認写真
           createdAt: now,
           updatedAt: now,
         });
-        console.log(`[startCleaning] Entrance photo saved for task ${taskId}`);
+        console.log(`[startCleaning] Arrival photo saved for task ${taskId}`);
       }
 
       // 物件情報を取得
@@ -3264,10 +3895,27 @@ export const reportIssue = onCall(
       const analysisResults = [];
 
       for (const photo of photos) {
+        // Default analysis in case AI fails
+        const defaultAnalysis = {
+          category: 'other',
+          severity: 'medium',
+          title: '問題箇所',
+          description: manualNote || '問題が検出されました。詳細は写真をご確認ください。',
+          suggestedAction: 'オーナー様での確認をお願いします。',
+          requiresImmediateAttention: false,
+        };
+
         try {
           // 画像を取得
           const imgResponse = await fetch(photo.url);
-          if (!imgResponse.ok) continue;
+          if (!imgResponse.ok) {
+            // Still save the photo with default analysis
+            analysisResults.push({
+              photoUrl: photo.url,
+              analysis: defaultAnalysis,
+            });
+            continue;
+          }
 
           const buffer = await imgResponse.arrayBuffer();
           const base64 = Buffer.from(buffer).toString('base64');
@@ -3296,16 +3944,11 @@ export const reportIssue = onCall(
             const jsonMatch = responseText.match(/\{[\s\S]*\}/);
             if (jsonMatch) {
               analysis = JSON.parse(jsonMatch[0]);
+            } else {
+              analysis = defaultAnalysis;
             }
           } catch {
-            analysis = {
-              category: 'other',
-              severity: 'medium',
-              title: '問題箇所',
-              description: '問題が検出されました。詳細は写真をご確認ください。',
-              suggestedAction: 'オーナー様での確認をお願いします。',
-              requiresImmediateAttention: false,
-            };
+            analysis = defaultAnalysis;
           }
 
           analysisResults.push({
@@ -3314,6 +3957,11 @@ export const reportIssue = onCall(
           });
         } catch (e) {
           console.warn(`[reportIssue] Failed to analyze photo: ${photo.url}`, e);
+          // Still save the photo even if AI analysis fails
+          analysisResults.push({
+            photoUrl: photo.url,
+            analysis: defaultAnalysis,
+          });
         }
       }
 
@@ -3585,13 +4233,23 @@ async function syncSingleIcalSource(
   propertyDoc: FirebaseFirestore.DocumentSnapshot,
   icalUrl: string,
   source: 'airbnb' | 'booking' | 'vrbo' | 'other',
-  property: any
+  property: any,
+  progressRef?: FirebaseFirestore.DocumentReference
 ): Promise<{ success: boolean; syncedCount: number; error?: string }> {
   try {
     console.log(`[syncIcal] Syncing ${source} for property ${propertyDoc.id}`);
+    console.log(`[syncIcal] URL: ${icalUrl}`);
 
     // iCalフィードを取得
-    const response = await fetch(icalUrl);
+    const response = await fetch(icalUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Mapika/1.0)',
+        'Accept': 'text/calendar, */*',
+      },
+    });
+
+    console.log(`[syncIcal] Fetch response status: ${response.status}`);
+
     if (!response.ok) {
       const errorMsg = `Failed to fetch iCal: ${response.status}`;
       console.error(`[syncIcal] ${errorMsg}`);
@@ -3599,9 +4257,10 @@ async function syncSingleIcalSource(
     }
 
     const icalData = await response.text();
+    console.log(`[syncIcal] Fetched data length: ${icalData.length} bytes`);
+    console.log(`[syncIcal] Data preview: ${icalData.substring(0, 200)}`);
 
     // iCalデータをパース
-    const ICAL = (await import('ical.js')).default;
     const jcalData = ICAL.parse(icalData);
     const comp = new ICAL.Component(jcalData);
     const vevents = comp.getAllSubcomponents('vevent');
@@ -3609,6 +4268,16 @@ async function syncSingleIcalSource(
     console.log(`[syncIcal] Found ${vevents.length} events from ${source}`);
 
     let syncedCount = 0;
+    const totalEvents = vevents.length;
+
+    // 進捗更新
+    if (progressRef) {
+      await progressRef.update({
+        totalEvents,
+        status: 'processing',
+        updatedAt: Timestamp.now(),
+      });
+    }
 
     // 各イベントを処理
     for (const vevent of vevents) {
@@ -3616,15 +4285,35 @@ async function syncSingleIcalSource(
 
       // イベントの詳細を取得
       const summary = event.summary || 'Reserved';
+      const description = event.description || '';
       const uid = event.uid;
       const startDate = event.startDate.toJSDate();
       const endDate = event.endDate.toJSDate();
+
+      // ログ出力してiCalの中身を確認
+      console.log(`[syncIcal] Event: summary="${summary}", description="${description?.substring(0, 100)}", uid="${uid}", start=${startDate.toISOString()}, end=${endDate.toISOString()}`);
+
+      // ゲスト名を抽出（summary または description から）
+      let guestName: string | null = null;
+      if (summary !== 'Reserved' && summary !== 'Blocked' && summary !== 'Not available') {
+        guestName = summary;
+      } else if (description) {
+        // Airbnbの場合、descriptionに追加情報がある場合がある
+        // 例: "Phone: xxx, Email: xxx"
+        // Booking.comの場合も同様
+        const match = description.match(/(?:Guest|Name|ゲスト|名前)[:\s]+([^\n,]+)/i);
+        if (match) {
+          guestName = match[1].trim();
+        }
+      }
 
       // 予約をFirestoreに保存（ソース別にユニークIDを生成）
       const reservationRef = db.collection('reservations').doc(`${propertyDoc.id}_${source}_${uid}`);
       await reservationRef.set({
         propertyId: propertyDoc.id,
-        guestName: summary !== 'Reserved' && summary !== 'Blocked' ? summary : undefined,
+        ...(guestName && { guestName }), // nullの場合はフィールドを含めない
+        summary: summary, // 元のsummaryも保存
+        description: description?.substring(0, 500) || null, // descriptionも保存（長すぎる場合は切り詰め）
         checkIn: Timestamp.fromDate(startDate),
         checkOut: Timestamp.fromDate(endDate),
         source: source,
@@ -3634,9 +4323,34 @@ async function syncSingleIcalSource(
 
       syncedCount++;
 
-      // チェックアウト日に清掃タスクを自動提案（設定がONの場合）
-      if (property.settings?.autoCreateTasks) {
-        await createDraftCleaningTask(propertyDoc.id, property, endDate);
+      // 進捗更新（3件ごとに更新）
+      if (progressRef && (syncedCount % 3 === 0 || syncedCount === totalEvents)) {
+        await progressRef.update({
+          currentEvent: syncedCount,
+          totalEvents,
+          updatedAt: Timestamp.now(),
+        });
+      }
+
+      // チェックアウト日に清掃タスクを自動提案
+      // デフォルトは作成ON（autoCreateTasksがundefinedまたはtrueの場合）
+      // autoCreateTasksが明示的にfalseの場合のみスキップ
+      console.log(`[syncIcal] Property settings:`, JSON.stringify(property.settings || {}));
+
+      const shouldCreateTask = property.settings?.autoCreateTasks !== false;
+
+      if (shouldCreateTask) {
+        console.log(`[syncIcal] Creating task for checkout: ${endDate.toISOString()}`);
+        console.log(`[syncIcal] Property hostId: ${property.hostId || 'MISSING'}, keys: ${Object.keys(property).join(', ')}`);
+        try {
+          await createDraftCleaningTask(propertyDoc.id, property, endDate);
+          console.log(`[syncIcal] Task creation completed for ${propertyDoc.id}`);
+        } catch (taskError: any) {
+          console.error(`[syncIcal] Failed to create task for ${propertyDoc.id}:`, taskError?.message || taskError);
+          // タスク作成失敗しても同期は続行
+        }
+      } else {
+        console.log(`[syncIcal] Skipping task creation (autoCreateTasks explicitly set to false)`);
       }
     }
 
@@ -3701,7 +4415,7 @@ export const syncAirbnbCalendar = onSchedule(
           sourceResults.push({
             source: icalSource.source,
             synced: result.syncedCount,
-            error: result.error,
+            ...(result.error && { error: result.error }), // undefinedの場合はフィールドを含めない
           });
         }
 
@@ -3725,13 +4439,24 @@ export const syncAirbnbCalendar = onSchedule(
  * 手動でiCalを同期（複数ソース対応）
  */
 export const manualSyncIcal = onCall(
-  { region: 'asia-northeast1' },
+  { region: 'asia-northeast1', timeoutSeconds: 600 },
   async (request: CallableRequest<{ propertyId: string }>) => {
     if (!request.auth) {
       throw new HttpsError('unauthenticated', 'User must be authenticated');
     }
 
     const { propertyId } = request.data;
+
+    // 進捗ドキュメントを作成
+    const progressRef = db.collection('syncProgress').doc(propertyId);
+    await progressRef.set({
+      propertyId,
+      status: 'starting',
+      currentEvent: 0,
+      totalEvents: 0,
+      startedAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    });
 
     try {
       const propertyDoc = await db.collection('registeredProperties').doc(propertyId).get();
@@ -3741,6 +4466,22 @@ export const manualSyncIcal = onCall(
       }
 
       const property = propertyDoc.data()!;
+
+      // hostIdがない場合、現在のユーザーをhostIdとして設定
+      if (!property.hostId) {
+        console.log(`[manualSyncIcal] Property ${propertyId} has no hostId, setting to current user: ${request.auth.uid}`);
+        await propertyDoc.ref.update({ hostId: request.auth.uid });
+        property.hostId = request.auth.uid;
+      }
+
+      console.log(`[manualSyncIcal] Property data:`, {
+        name: property.name,
+        hasIcalUrl: !!property.icalUrl,
+        icalUrl: property.icalUrl?.substring(0, 50),
+        hasIcalSources: !!property.icalSources,
+        icalSourcesLength: property.icalSources?.length,
+        settings: property.settings,
+      });
 
       // iCalソースを収集
       const icalSources: Array<{ url: string; source: 'airbnb' | 'booking' | 'vrbo' | 'other' }> = [];
@@ -3763,10 +4504,11 @@ export const manualSyncIcal = onCall(
       }
 
       if (icalSources.length === 0) {
+        console.error(`[manualSyncIcal] No iCal URLs found for property ${propertyId}`);
         throw new HttpsError('failed-precondition', 'Property does not have any iCal URLs');
       }
 
-      console.log(`[manualSyncIcal] Syncing property ${propertyId} (${icalSources.length} sources)`);
+      console.log(`[manualSyncIcal] Syncing property ${propertyId} (${icalSources.length} sources):`, icalSources);
 
       let totalSynced = 0;
       const results: Array<{ source: string; synced: number; success: boolean; error?: string }> = [];
@@ -3777,7 +4519,8 @@ export const manualSyncIcal = onCall(
           propertyDoc,
           icalSource.url,
           icalSource.source,
-          property
+          property,
+          progressRef
         );
 
         totalSynced += result.syncedCount;
@@ -3785,9 +4528,17 @@ export const manualSyncIcal = onCall(
           source: icalSource.source,
           synced: result.syncedCount,
           success: result.success,
-          error: result.error,
+          ...(result.error && { error: result.error }), // undefinedの場合はフィールドを含めない
         });
       }
+
+      // 完了を記録
+      await progressRef.update({
+        status: 'completed',
+        totalSynced,
+        completedAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
 
       // 最終同期日時と結果を更新
       await propertyDoc.ref.update({
@@ -3818,6 +4569,14 @@ async function createDraftCleaningTask(
   property: any,
   checkoutDate: Date
 ): Promise<void> {
+  console.log(`[createDraftCleaningTask] Creating task for ${propertyId} on ${checkoutDate.toISOString()}, hostId=${property.hostId || 'MISSING'}`);
+
+  // hostIdが必須
+  if (!property.hostId) {
+    console.log(`[createDraftCleaningTask] WARNING: Property ${propertyId} has no hostId, skipping task creation. Property keys: ${Object.keys(property).join(', ')}`);
+    return;
+  }
+
   // チェックアウト日に既にタスクがあるかチェック
   const checkoutTimestamp = Timestamp.fromDate(checkoutDate);
   const startOfDay = new Date(checkoutDate);
@@ -3833,7 +4592,27 @@ async function createDraftCleaningTask(
     .get();
 
   if (!existingTasks.empty) {
-    console.log(`[createDraftCleaningTask] Task already exists for ${propertyId} on ${checkoutDate.toISOString()}`);
+    // 既存タスクがあるが、位置情報が無効な場合は更新する
+    const existingTask = existingTasks.docs[0];
+    const taskData = existingTask.data();
+    const taskLat = taskData.geo?.lat || taskData.geo?._latitude || taskData.geo?.latitude;
+    const taskLng = taskData.geo?.lng || taskData.geo?._longitude || taskData.geo?.longitude;
+
+    // 位置情報が無効（0,0 または未設定）の場合、物件の位置情報で更新
+    if (!taskLat || !taskLng || (taskLat === 0 && taskLng === 0)) {
+      const propertyLat = property.geo?.lat || property.location?._latitude || property.location?.latitude || property.location?.lat || 0;
+      const propertyLng = property.geo?.lng || property.location?._longitude || property.location?.longitude || property.location?.lng || 0;
+
+      if (propertyLat && propertyLng && !(propertyLat === 0 && propertyLng === 0)) {
+        console.log(`[createDraftCleaningTask] Updating existing task ${existingTask.id} with valid geo data`);
+        await existingTask.ref.update({
+          geo: { lat: propertyLat, lng: propertyLng },
+          updatedAt: Timestamp.now(),
+        });
+      }
+    }
+
+    console.log(`[createDraftCleaningTask] Task already exists for ${propertyId} on ${checkoutDate.toISOString()} (id: ${existingTask.id})`);
     return;
   }
 
@@ -3846,8 +4625,15 @@ async function createDraftCleaningTask(
   let cleaningStartTime: string;
   const checkoutTime = settings.defaultCheckoutTime || '10:00';
 
-  if (settings.useOffsetForCleaningStart && settings.cleaningStartOffset) {
-    // オフセット方式: チェックアウトからX時間Y分後
+  if (typeof settings.cleaningStartOffsetMinutes === 'number') {
+    // 新方式: チェックアウトからN分後（0-120分、10分刻み）
+    const [checkoutH, checkoutM] = checkoutTime.split(':').map(Number);
+    const totalMinutes = checkoutH * 60 + checkoutM + settings.cleaningStartOffsetMinutes;
+    const newH = Math.floor(totalMinutes / 60);
+    const newM = totalMinutes % 60;
+    cleaningStartTime = `${newH.toString().padStart(2, '0')}:${newM.toString().padStart(2, '0')}`;
+  } else if (settings.useOffsetForCleaningStart && settings.cleaningStartOffset) {
+    // レガシーオフセット方式: チェックアウトからX時間Y分後
     const [checkoutH, checkoutM] = checkoutTime.split(':').map(Number);
     const offsetHours = settings.cleaningStartOffset.hours || 0;
     const offsetMinutes = settings.cleaningStartOffset.minutes || 0;
@@ -3859,27 +4645,35 @@ async function createDraftCleaningTask(
     // 固定時刻方式
     cleaningStartTime = settings.cleaningStartTime;
   } else {
-    // デフォルト: チェックアウトの1時間後
-    const checkoutHour = parseInt(checkoutTime.split(':')[0], 10);
-    cleaningStartTime = `${Math.min(checkoutHour + 1, 18).toString().padStart(2, '0')}:00`;
+    // デフォルト: チェックアウトと同時（0分後）
+    cleaningStartTime = checkoutTime;
   }
 
   // 完全自動化モードかどうか
   const isAutoPublish = settings.autoPublishTasks === true;
   const taskStatus = isAutoPublish ? 'open' : 'draft';
 
-  // 市場価格を計算（位置情報、部屋数、季節を考慮）
+  // 市場価格を計算（位置情報、部屋数、季節、物件詳細を考慮）
   let marketAverage = defaultFee;
   let aiSuggestedPrice = defaultFee;
   let priceRating = 3;
   const bedrooms = property.bedrooms || 2;
 
-  const lat = property.location?._latitude || property.location?.latitude;
-  const lng = property.location?._longitude || property.location?.longitude;
+  const lat = property.geo?.lat || property.location?._latitude || property.location?.latitude || property.location?.lat;
+  const lng = property.geo?.lng || property.location?._longitude || property.location?.longitude || property.location?.lng;
+
+  // 物件詳細情報を構築
+  const propertyDetails: PropertyDetails = {
+    bathrooms: property.bathrooms,
+    maxGuests: property.maxGuests,
+    propertyType: property.propertyType,
+    hasPool: property.amenities?.some((a: string) => a.toLowerCase().includes('pool') || a.includes('プール')),
+    hasHotTub: property.amenities?.some((a: string) => a.toLowerCase().includes('hot tub') || a.toLowerCase().includes('jacuzzi') || a.includes('ジャグジー')),
+  };
 
   if (lat && lng) {
     try {
-      const marketPrice = await calculateMarketPrice(lat, lng, bedrooms, checkoutDate);
+      const marketPrice = await calculateMarketPrice(lat, lng, bedrooms, checkoutDate, propertyDetails);
       marketAverage = marketPrice.adjustedPrice;
       aiSuggestedPrice = marketPrice.basePrice;
 
@@ -3894,24 +4688,44 @@ async function createDraftCleaningTask(
       console.log(`[createDraftCleaningTask] Market price calculated: AI=${aiSuggestedPrice}, Market=${marketAverage}, Default=${defaultFee}, Rating=${priceRating}`);
     } catch (err) {
       console.error('[createDraftCleaningTask] Failed to calculate market price:', err);
-      // フォールバック: 従来のロジック
-      marketAverage = Math.round(defaultFee * 0.9);
+      // フォールバック: 従来のロジック（50円単位でラウンド）
+      marketAverage = Math.round((defaultFee * 0.9) / 50) * 50;
     }
   }
+
+  // geoフィールドをUIが期待する形式に変換
+  // geoフィールドを優先（UIがこの形式を使用）
+  const propertyLat = property.geo?.lat || property.location?._latitude || property.location?.latitude || property.location?.lat || 0;
+  const propertyLng = property.geo?.lng || property.location?._longitude || property.location?.longitude || property.location?.lng || 0;
+
+  // 相場価格が計算できていればそれを使用、できなければデフォルト価格を使用
+  const taskPrice = marketAverage > 0 ? marketAverage : defaultFee;
+
+  // taskPriceに基づいてpriceRatingを再計算
+  if (marketAverage > 0) {
+    const ratio = taskPrice / marketAverage;
+    if (ratio >= 1.3) priceRating = 5;
+    else if (ratio >= 1.1) priceRating = 4;
+    else if (ratio >= 0.9) priceRating = 3;
+    else if (ratio >= 0.7) priceRating = 2;
+    else priceRating = 1;
+  }
+
+  console.log(`[createDraftCleaningTask] Final pricing: taskPrice=¥${taskPrice}, marketAverage=¥${marketAverage}, priceRating=${priceRating}, autoPublish=${isAutoPublish}`);
 
   const taskRef = await db.collection('tasks').add({
     propertyId,
     hostId: property.hostId,
     propertyName: property.name,
     address: property.address || '',
-    geo: property.location || { latitude: 0, longitude: 0 },
+    geo: { lat: propertyLat, lng: propertyLng },
     bedrooms,  // 部屋数を保存（市場価格計算用）
     scheduledDate: checkoutTimestamp,
     checkoutTime: checkoutTime,
     cleaningStartTime: cleaningStartTime,
     pricing: {
       model: 'fixed',
-      amount: defaultFee,
+      amount: taskPrice,  // 自動公開時は相場価格、それ以外はデフォルト価格
       currency: 'jpy',
       estimated_hours: 2,
     },
@@ -3949,22 +4763,27 @@ async function createDraftCleaningTask(
   console.log(`[createDraftCleaningTask] Created ${taskStatus} task for ${propertyId} on ${checkoutDate.toISOString()} (cleaningStart: ${cleaningStartTime})`);
 
   // 完全自動化の場合、ホストに通知
-  if (isAutoPublish) {
-    await db.collection('notifications').add({
-      userId: property.hostId,
-      type: 'task_auto_published',
-      title: '🤖 清掃タスクが自動公開されました',
-      body: `${property.name}の清掃タスク（${checkoutDate.toLocaleDateString('ja-JP')}）を自動で募集開始しました。`,
-      data: { propertyId },
-      read: false,
-      createdAt: Timestamp.now(),
-    });
+  if (isAutoPublish && property.hostId) {
+    try {
+      await db.collection('notifications').add({
+        userId: property.hostId,
+        type: 'task_auto_published',
+        title: '🤖 清掃タスクが自動公開されました',
+        body: `${property.name}の清掃タスク（${checkoutDate.toLocaleDateString('ja-JP')}）を自動で募集開始しました。`,
+        data: { propertyId },
+        read: false,
+        createdAt: Timestamp.now(),
+      });
 
-    await sendPushNotification(property.hostId, {
-      title: '🤖 自動公開完了',
-      body: `${property.name}のクルー募集を開始しました`,
-      data: { propertyId, type: 'task_auto_published' },
-    });
+      await sendPushNotification(property.hostId, {
+        title: '🤖 自動公開完了',
+        body: `${property.name}のクルー募集を開始しました`,
+        data: { propertyId, type: 'task_auto_published' },
+      });
+    } catch (notifyError: any) {
+      console.error(`[createDraftCleaningTask] Notification failed:`, notifyError?.message || notifyError);
+      // 通知失敗してもタスク作成は完了とする
+    }
   }
 }
 
@@ -4362,6 +5181,140 @@ export const stripeWebhook = onRequest(
     } catch (error) {
       console.error('[stripeWebhook] Error processing event:', error);
       res.status(500).send('Internal Server Error');
+    }
+  }
+);
+
+// ============================================
+// Airbnb OGP Fetcher (Cloud Function版)
+// ============================================
+
+/**
+ * AirbnbページからOGP情報を取得
+ * XserverのPHPプロキシがブロックされているため、Cloud Functions経由でアクセス
+ */
+export const fetchAirbnbOgp = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{ url: string }>) => {
+    const { url } = request.data;
+
+    if (!url) {
+      throw new HttpsError('invalid-argument', 'URL is required');
+    }
+
+    // listing IDを抽出
+    const match = url.match(/rooms\/(\d+)/);
+    const listingId = match ? match[1] : null;
+
+    if (!listingId) {
+      throw new HttpsError('invalid-argument', 'Could not extract listing ID from URL');
+    }
+
+    const normalizedUrl = `https://www.airbnb.jp/rooms/${listingId}`;
+    console.log(`[fetchAirbnbOgp] Fetching: ${normalizedUrl}`);
+
+    try {
+      const response = await fetch(normalizedUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+          'Accept-Language': 'ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7',
+          'Sec-Ch-Ua': '"Not A(Brand";v="99", "Google Chrome";v="121", "Chromium";v="121"',
+          'Sec-Ch-Ua-Mobile': '?0',
+          'Sec-Ch-Ua-Platform': '"macOS"',
+          'Sec-Fetch-Dest': 'document',
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Site': 'none',
+          'Upgrade-Insecure-Requests': '1',
+        },
+      });
+
+      const html = await response.text();
+      console.log(`[fetchAirbnbOgp] Response status: ${response.status}, length: ${html.length}`);
+
+      // 404ページチェック
+      if (html.includes('404 Page Not Found')) {
+        console.log('[fetchAirbnbOgp] Got 404 page from Airbnb');
+        throw new HttpsError('not-found', 'Airbnb page not accessible (bot detection)');
+      }
+
+      // OGPメタタグを抽出
+      const result: Record<string, string | number | null> = {
+        listingId,
+        url: normalizedUrl,
+        name: null,
+        description: null,
+        image: null,
+        location: null,
+        rooms: null,
+        beds: null,
+        bathrooms: null,
+        guests: null,
+        propertyName: null,
+        checkoutTime: '10:00',
+      };
+
+      // og:title
+      let titleMatch = html.match(/<meta\s+property=["']og:title["']\s+content=["']([^"']+)["']/i);
+      if (!titleMatch) {
+        titleMatch = html.match(/<meta\s+content=["']([^"']+)["']\s+property=["']og:title["']/i);
+      }
+      if (!titleMatch) {
+        titleMatch = html.match(/<title>([^<]+)<\/title>/i);
+      }
+      if (titleMatch) {
+        result.name = titleMatch[1].replace(/&amp;/g, '&').replace(/&quot;/g, '"');
+      }
+
+      // og:description
+      let descMatch = html.match(/<meta\s+property=["']og:description["']\s+content=["']([^"']+)["']/i);
+      if (!descMatch) {
+        descMatch = html.match(/<meta\s+content=["']([^"']+)["']\s+property=["']og:description["']/i);
+      }
+      if (descMatch) {
+        result.description = descMatch[1].replace(/&amp;/g, '&').replace(/&quot;/g, '"');
+      }
+
+      // og:image
+      let imageMatch = html.match(/<meta\s+property=["']og:image["']\s+content=["']([^"']+)["']/i);
+      if (!imageMatch) {
+        imageMatch = html.match(/<meta\s+content=["']([^"']+)["']\s+property=["']og:image["']/i);
+      }
+      if (imageMatch) {
+        result.image = imageMatch[1].replace(/&amp;/g, '&');
+      }
+
+      const text = `${result.name || ''} ${result.description || ''}`;
+
+      // 場所情報抽出
+      const locationMatch = (result.name as string)?.match(/^[^·]+·\s*([^·★]+)/);
+      if (locationMatch) {
+        result.location = locationMatch[1].trim();
+      }
+
+      // 部屋数抽出
+      const roomsMatch = text.match(/寝室\s*(\d+)/);
+      if (roomsMatch) result.rooms = parseInt(roomsMatch[1]);
+
+      const bedsMatch = text.match(/ベッド\s*(\d+)/);
+      if (bedsMatch) result.beds = parseInt(bedsMatch[1]);
+
+      const bathMatch = text.match(/(\d+)\s*(?:専用)?バスルーム/);
+      if (bathMatch) result.bathrooms = parseInt(bathMatch[1]);
+
+      const guestMatch = text.match(/(\d+)\s*(?:人|名|ゲスト)/);
+      if (guestMatch) result.guests = parseInt(guestMatch[1]);
+
+      // 物件名（【】で囲まれていれば抽出）
+      const propNameMatch = (result.description as string)?.match(/【([^】]+)】/);
+      result.propertyName = propNameMatch ? propNameMatch[1] : result.name;
+
+      console.log('[fetchAirbnbOgp] Extracted:', JSON.stringify(result));
+      return result;
+    } catch (error) {
+      console.error('[fetchAirbnbOgp] Error:', error);
+      if (error instanceof HttpsError) throw error;
+      throw new HttpsError('internal', 'Failed to fetch Airbnb page');
     }
   }
 );

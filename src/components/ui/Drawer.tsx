@@ -5,12 +5,13 @@ interface DrawerProps {
   onClose: () => void;
   children: ReactNode;
   title?: string;
+  headerAction?: ReactNode;
 }
 
 /**
  * 下から出てくるDrawerコンポーネント
  */
-export function Drawer({ isOpen, onClose, children, title }: DrawerProps) {
+export function Drawer({ isOpen, onClose, children, title, headerAction }: DrawerProps) {
   const drawerRef = useRef<HTMLDivElement>(null);
 
   // ESCキーで閉じる
@@ -54,22 +55,21 @@ export function Drawer({ isOpen, onClose, children, title }: DrawerProps) {
       >
         {/* Close Button Header */}
         <div className="flex items-center justify-between px-4 pt-3 pb-2">
-          <span className="text-sm text-gray-400">案件詳細</span>
-          <button
-            onClick={onClose}
-            className="w-10 h-10 flex items-center justify-center bg-gray-100 hover:bg-gray-200 rounded-full text-gray-600 text-xl font-bold transition-colors"
-            aria-label="閉じる"
-          >
-            ×
-          </button>
+          <span className="text-sm text-gray-400">{title || '案件詳細'}</span>
+          <div className="flex items-center gap-2">
+            {headerAction}
+            <button
+              onClick={onClose}
+              className="w-10 h-10 flex items-center justify-center bg-gray-100 hover:bg-gray-200 rounded-full text-gray-600 text-xl font-bold transition-colors"
+              aria-label="閉じる"
+            >
+              ×
+            </button>
+          </div>
         </div>
 
-        {/* Header */}
-        {title && (
-          <div className="px-4 pb-3 border-b border-gray-100">
-            <h2 className="text-lg font-bold text-gray-800">{title}</h2>
-          </div>
-        )}
+        {/* Header - only show large title if different from small header */}
+        {/* Removed duplicate title since it now shows in the header */}
 
         {/* Content */}
         <div className="overflow-y-auto max-h-[calc(85vh-60px)] pb-safe">

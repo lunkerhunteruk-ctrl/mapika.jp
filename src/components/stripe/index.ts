@@ -3,3 +3,5 @@ export {
   StripeOnboardingComplete,
   StripeOnboardingRefresh,
 } from './StripeOnboarding';
+
+export { StripeCardSetup } from './StripeCardSetup';

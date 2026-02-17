@@ -22,16 +22,22 @@ import {
   deleteDoc,
   onSnapshot,
   getDocs,
+  query,
+  where,
   serverTimestamp,
+  addDoc,
 } from 'firebase/firestore';
 import { signInWithCustomToken } from 'firebase/auth';
-import { getFunctions, httpsCallable } from 'firebase/functions';
 import type { TaskForMap, Reservation, CleaningPhoto, AIAnalysisResult, IssueReport } from '@/types';
 import { CalendarView, type CalendarEvent } from '@/components/host/CalendarView';
 import { ScheduleView } from '@/components/host/ScheduleView';
 import { DayDetailModal } from '@/components/host/DayDetailModal';
+import { CleaningChecklistEditor, initializeChecklist } from '@/components/host/CleaningChecklistEditor';
 import { ChatInbox } from '@/components/chat/ChatInbox';
 import { ReviewModal } from '@/components/review/ReviewModal';
+import { StripeCardSetup } from '@/components/stripe/StripeCardSetup';
+import { PropertyOnboardingModal } from '@/components/host/PropertyOnboardingModal';
+import { QRCodeSVG } from 'qrcode.react';
 
 // 2点間の距離を計算（km）- Haversine formula
 function calculateDistance(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -58,185 +64,45 @@ const RADIUS_OPTIONS = [
 // 恩納村周辺の実在する物件をベースにしたデモタスク
 // 座標はgeocoding.jpで取得した正確な値を使用
 // 相場: 1LDK=5,000円、2LDK=7,000円、3LDK=9,000円、高級リゾート=+2,000円
-const MOCK_TASKS_RAW = [
-  // 1. ルネッサンスリゾート オキナワ周辺 - 山田エリア
-  {
-    id: 'demo-1',
-    propertyId: 'prop-1',
-    hostId: 'host-1',
-    propertyName: 'ルネッサンス山田ヴィラ',
-    address: '恩納村山田3425-2',
-    geo: { lat: 26.435655, lng: 127.78776 }, // geocoding.jp取得
-    pricing: { model: 'fixed' as const, amount: 15000, currency: 'jpy', estimated_hours: 3 },
-    marketAverage: 11000,
-    is_emergency: true,
-    checkoutTime: '10:00',
-    notes: '緊急！本日中に対応お願いします。高級ヴィラ3LDK、オーシャンビュー',
-    rooms: 3,
-  },
-  // 2. カフーリゾートフチャク コンド・ホテル周辺 - 冨着エリア
-  {
-    id: 'demo-2',
-    propertyId: 'prop-2',
-    hostId: 'host-2',
-    propertyName: 'カフーステイ冨着',
-    address: '恩納村冨着志利福地原246-1',
-    geo: { lat: 26.457642, lng: 127.811562 }, // geocoding.jp取得
-    pricing: { model: 'fixed' as const, amount: 9000, currency: 'jpy', estimated_hours: 2 },
-    marketAverage: 7000,
-    is_emergency: false,
-    checkoutTime: '11:00',
-    notes: 'コンドミニアム2LDK、キッチン・洗濯機完備',
-    rooms: 2,
-  },
-  // 3. ホテルモントレ沖縄周辺 - 冨着エリア
-  {
-    id: 'demo-3',
-    propertyId: 'prop-3',
-    hostId: 'host-3',
-    propertyName: 'モントレビュー冨着',
-    address: '恩納村字冨着1550-1',
-    geo: { lat: 26.453748, lng: 127.805802 }, // geocoding.jp取得
-    pricing: { model: 'fixed' as const, amount: 8000, currency: 'jpy', estimated_hours: 2 },
-    marketAverage: 7000,
-    is_emergency: false,
-    checkoutTime: '10:30',
-    notes: 'リゾートマンション2LDK、プール付き',
-    rooms: 2,
-  },
-  // 4. シェラトン沖縄サンマリーナリゾート周辺
-  {
-    id: 'demo-4',
-    propertyId: 'prop-4',
-    hostId: 'host-4',
-    propertyName: 'サンマリーナコンド',
-    address: '恩納村冨着66-1',
-    geo: { lat: 26.460894, lng: 127.811806 }, // geocoding.jp取得
-    pricing: { model: 'fixed' as const, amount: 7000, currency: 'jpy', estimated_hours: 2 },
-    marketAverage: 7000,
-    is_emergency: false,
-    checkoutTime: '11:00',
-    notes: 'ビーチ徒歩3分の2LDK',
-    rooms: 2,
-  },
-  // 5. 真栄田岬（青の洞窟）エリア
-  {
-    id: 'demo-5',
-    propertyId: 'prop-5',
-    hostId: 'host-5',
-    propertyName: 'シャローズ真栄田',
-    address: '恩納村真栄田3378-9',
-    geo: { lat: 26.422867, lng: 127.742586 }, // geocoding.jp取得
-    pricing: { model: 'fixed' as const, amount: 5500, currency: 'jpy', estimated_hours: 1.5 },
-    marketAverage: 5000,
-    is_emergency: false,
-    checkoutTime: '10:00',
-    notes: 'ダイビングスポット至近の1LDK',
-    rooms: 1,
-  },
-  // 6. コーラルリゾートヴィラ沖縄恩納 - 前兼久エリア
-  {
-    id: 'demo-6',
-    propertyId: 'prop-6',
-    hostId: 'host-6',
-    propertyName: 'コーラルヴィラ前兼久',
-    address: '恩納村字前兼久523-11',
-    geo: { lat: 26.450106, lng: 127.805234 }, // geocoding.jp取得
-    pricing: { model: 'fixed' as const, amount: 6000, currency: 'jpy', estimated_hours: 2 },
-    marketAverage: 7000,
-    is_emergency: false,
-    checkoutTime: '11:00',
-    notes: 'オーシャンビュー2LDK、高台の絶景',
-    rooms: 2,
-  },
-  // 7. ハレクラニ沖縄周辺 - 名嘉真エリア
-  {
-    id: 'demo-7',
-    propertyId: 'prop-7',
-    hostId: 'host-7',
-    propertyName: 'ハレクラニビュー名嘉真',
-    address: '恩納村名嘉真1967-1',
-    geo: { lat: 26.526806, lng: 127.922645 }, // geocoding.jp取得
-    pricing: { model: 'fixed' as const, amount: 12000, currency: 'jpy', estimated_hours: 2.5 },
-    marketAverage: 11000,
-    is_emergency: false,
-    checkoutTime: '10:00',
-    notes: '高級リゾートエリアの3LDK',
-    rooms: 3,
-  },
-  // 8. ANAインターコンチネンタル万座ビーチリゾート周辺 - 瀬良垣エリア
-  {
-    id: 'demo-8',
-    propertyId: 'prop-8',
-    hostId: 'host-8',
-    propertyName: '万座オーシャンテラス',
-    address: '恩納村字瀬良垣2260',
-    geo: { lat: 26.508983, lng: 127.858847 }, // geocoding.jp取得
-    pricing: { model: 'fixed' as const, amount: 8500, currency: 'jpy', estimated_hours: 2 },
-    marketAverage: 9000,
-    is_emergency: false,
-    checkoutTime: '10:30',
-    notes: '万座毛が見える2LDK',
-    rooms: 2,
-  },
-  // 9. ハイアットリージェンシー瀬良垣アイランド沖縄周辺
-  {
-    id: 'demo-9',
-    propertyId: 'prop-9',
-    hostId: 'host-9',
-    propertyName: 'ハイアットビュー瀬良垣',
-    address: '恩納村瀬良垣1108',
-    geo: { lat: 26.512165, lng: 127.86893 }, // geocoding.jp取得
-    pricing: { model: 'fixed' as const, amount: 4500, currency: 'jpy', estimated_hours: 1.5 },
-    marketAverage: 7000,
-    is_emergency: false,
-    checkoutTime: '11:00',
-    notes: '経験者歓迎、コンパクト1LDK',
-    rooms: 1,
-  },
-  // 10. 沖縄かりゆしビーチリゾート周辺 - 名嘉真エリア
-  {
-    id: 'demo-10',
-    propertyId: 'prop-10',
-    hostId: 'host-10',
-    propertyName: 'かりゆしコンド名嘉真',
-    address: '恩納村名嘉真ヤーシ原2591-1',
-    geo: { lat: 26.526478, lng: 127.930093 }, // geocoding.jp取得
-    pricing: { model: 'fixed' as const, amount: 3500, currency: 'jpy', estimated_hours: 1 },
-    marketAverage: 5000,
-    is_emergency: false,
-    checkoutTime: '10:00',
-    notes: '初心者歓迎、お手伝い感覚でOK、1K',
-    rooms: 1,
-  },
-];
+// モックタスクデータは削除済み - Firestoreの実データのみ使用
 
-// 相場に対する評価を自動計算してタスクを生成
-const MOCK_TASKS: TaskForMap[] = MOCK_TASKS_RAW.map(task => ({
-  id: task.id,
-  propertyId: task.propertyId,
-  hostId: task.hostId,
-  status: 'open' as const,
-  pricing: {
-    model: 'fixed' as const,
-    amount: task.pricing.amount,
-    currency: 'jpy' as const,
-    estimated_hours: task.pricing.estimated_hours,
+// iOS Safari / LIFF ブラウザ対応のストレージヘルパー
+const safeStorage = {
+  getItem: (key: string): string | null => {
+    try {
+      // まずlocalStorageを試す
+      const value = localStorage.getItem(key);
+      if (value !== null) return value;
+      // fallback to sessionStorage
+      return sessionStorage.getItem(key);
+    } catch {
+      try {
+        return sessionStorage.getItem(key);
+      } catch {
+        return null;
+      }
+    }
   },
-  is_emergency: task.is_emergency,
-  requires_photo_report: false,
-  geo: task.geo,
-  assignedCrewId: null,
-  matchedAt: null,
-  scheduledDate: { seconds: Date.now() / 1000 + 86400 * (parseInt(task.id.split('-')[1]) || 1) } as any,
-  checkoutTime: task.checkoutTime,
-  notes: task.notes,
-  repostedCount: task.is_emergency ? 1 : 0,
-  createdAt: { seconds: Date.now() / 1000 } as any,
-  updatedAt: { seconds: Date.now() / 1000 } as any,
-  marketAverage: task.marketAverage,
-  priceRating: getPriceRatingFromAmount(task.pricing.amount, task.marketAverage),
-}));
+  setItem: (key: string, value: string): void => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      try {
+        sessionStorage.setItem(key, value);
+      } catch {
+        console.warn('[Storage] Failed to save:', key);
+      }
+    }
+  },
+  removeItem: (key: string): void => {
+    try {
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  }
+};
 
 // 沖縄中心
 const OKINAWA_CENTER = { lat: 26.2124, lng: 127.6809 };
@@ -304,54 +170,6 @@ async function updatePropertyStatusInFirestore(propertyId: string, status: Prope
     console.error('[Firestore] Failed to update property status:', e);
   }
   return false;
-}
-
-// publishTask Cloud Function を使用してタスクを公開
-async function savePublishedTaskToFirestore(task: TaskForMap): Promise<string | null> {
-  try {
-    const { publishTask } = await import('@/lib/functions');
-
-    const result = await publishTask({
-      propertyId: task.propertyId,
-      propertyName: task.propertyName || '',
-      address: task.address || '',
-      geo: task.geo,
-      scheduledDate: task.checkoutTime,
-      checkoutTime: task.checkoutTime,
-      pricing: {
-        model: task.pricing.model,
-        amount: task.pricing.amount,
-        currency: task.pricing.currency,
-        estimated_hours: task.pricing.estimated_hours,
-      },
-      marketAverage: task.marketAverage,
-      isEmergency: task.is_emergency,
-      notes: task.notes || '',
-    });
-
-    console.log('[Firestore] Published task:', result.taskId);
-    return result.taskId;
-  } catch (e) {
-    console.error('[Firestore] Failed to publish task:', e);
-    alert('タスクの公開に失敗しました: ' + (e as Error).message);
-  }
-  return null;
-}
-
-// ホストのStripe設定状態をチェック
-async function checkHostStripeSetup(): Promise<{ ready: boolean; hasCustomer: boolean; hasPaymentMethod: boolean }> {
-  try {
-    const { checkHostStripeStatus } = await import('@/lib/functions');
-    const status = await checkHostStripeStatus();
-    return {
-      ready: status.hasCustomer && status.hasPaymentMethod,
-      hasCustomer: status.hasCustomer,
-      hasPaymentMethod: status.hasPaymentMethod,
-    };
-  } catch (e) {
-    console.error('[Stripe] Failed to check status:', e);
-    return { ready: false, hasCustomer: false, hasPaymentMethod: false };
-  }
 }
 
 // Firestoreから物件を削除
@@ -593,6 +411,7 @@ export function UnifiedApp() {
   });
   const [selectedTask, setSelectedTask] = useState<TaskForMap | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isReportOnlyMode, setIsReportOnlyMode] = useState(false);
   const [workflowTask, setWorkflowTask] = useState<TaskForMap | null>(null);
 
   // 評価モーダル
@@ -604,6 +423,9 @@ export function UnifiedApp() {
   const [aiAnalysis, setAiAnalysis] = useState<AIAnalysisResult | null>(null);
   const [issueReports, setIssueReports] = useState<IssueReport[]>([]);
 
+  // Workflow用の既存問題報告数
+  const [workflowIssueCount, setWorkflowIssueCount] = useState<number>(0);
+
   // フィルター
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [selectedRadius, setSelectedRadius] = useState<number>(0); // デフォルトは全て表示
@@ -611,12 +433,13 @@ export function UnifiedApp() {
   const [showFilters, setShowFilters] = useState(false);
 
   // 並べ替え・金額フィルター
-  const [sortBy, setSortBy] = useState<'none' | 'price-high' | 'distance' | 'rating'>('none');
+  const [sortBy, setSortBy] = useState<'none' | 'price-high' | 'distance' | 'rating' | 'date'>('date');
   const [priceMin, setPriceMin] = useState<number>(0);
   const [priceMax, setPriceMax] = useState<number>(0);
 
   // 日付・時刻フィルター（クルー用）
-  const [filterDate, setFilterDate] = useState<string>(''); // YYYY-MM-DD形式
+  const [filterDateFrom, setFilterDateFrom] = useState<string>(''); // YYYY-MM-DD形式
+  const [filterDateTo, setFilterDateTo] = useState<string>(''); // YYYY-MM-DD形式
   const [filterTimeStart, setFilterTimeStart] = useState<string>(''); // HH:MM形式
   const [filterTimeEnd, setFilterTimeEnd] = useState<string>(''); // HH:MM形式
 
@@ -634,6 +457,14 @@ export function UnifiedApp() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchHistory, setSearchHistory] = useState<Array<{ query: string; lat: number; lng: number }>>(() => {
+    try {
+      const saved = safeStorage.getItem('mapika_search_history');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
 
   // 物件登録
   const [airbnbUrl, setAirbnbUrl] = useState('');
@@ -641,12 +472,9 @@ export function UnifiedApp() {
   const [fetchedPropertyData, setFetchedPropertyData] = useState<AirbnbPropertyData | null>(null);
   const [cleaningEstimate, setCleaningEstimate] = useState<{ min: number; max: number; recommended: number } | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [showAirbnbUrlInput, setShowAirbnbUrlInput] = useState(false);
   const [detailedAddress, setDetailedAddress] = useState('');
   const [isGeocodingAddress, setIsGeocodingAddress] = useState(false);
-  const [isSearchingCrew, setIsSearchingCrew] = useState(false);
   const [showPublishedModal, setShowPublishedModal] = useState(false);
-  const [customCleaningFee, setCustomCleaningFee] = useState<number | null>(null);
   const [publishedTasks, setPublishedTasks] = useState<TaskForMap[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [showPropertyRegisterModal, setShowPropertyRegisterModal] = useState(false);
@@ -660,47 +488,124 @@ export function UnifiedApp() {
   const [showAboutModal, setShowAboutModal] = useState(false);
   // プライバシーポリシー モーダル
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  // QRコードタイプ（host or crew）
+  const [qrCodeType, setQrCodeType] = useState<'host' | 'crew'>('host');
   const [isCheckingStripe, setIsCheckingStripe] = useState(false);
   const [stripeSetupStep, setStripeSetupStep] = useState<'check' | 'customer' | 'payment' | 'complete'>('check');
-  const [, setStripeClientSecret] = useState<string | null>(null);
+  const [stripeClientSecret, setStripeClientSecret] = useState<string | null>(null);
 
   // カレンダー日付詳細モーダル
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [selectedDateEvents, setSelectedDateEvents] = useState<CalendarEvent[]>([]);
   const [isDayDetailOpen, setIsDayDetailOpen] = useState(false);
 
+  // iCal同期完了モーダル
+  const [syncCompleteModal, setSyncCompleteModal] = useState<{ show: boolean; count: number } | null>(null);
+
+  // 初回オンボーディングモーダル
+  const [showOnboardingModal, setShowOnboardingModal] = useState(false);
+  const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState(() => {
+    return safeStorage.getItem('mapika_host_onboarding_complete') === 'true';
+  });
+
+  // デバッグログをFirestoreに書き込む（スマホからのデバッグ用）
+  const writeDebugLog = useCallback(async (step: string, data?: Record<string, unknown>) => {
+    try {
+      await addDoc(collection(db, 'debugLogs'), {
+        step,
+        data: data || {},
+        timestamp: serverTimestamp(),
+        userAgent: navigator.userAgent,
+      });
+      console.log('[Debug] Written:', step);
+    } catch (e) {
+      console.error('[Debug] Failed to write log:', e);
+    }
+  }, []);
+
   // Firebase Authヘルパー - LIFF認証後にカスタムトークンでサインイン
   const signInWithLiffProfile = useCallback(async (userProfile: UserProfile) => {
     try {
-      console.log('[Firebase Auth] Creating custom token for LIFF user:', userProfile.userId);
+      console.log("[Auth]", 'fetch呼び出し中...');
 
-      const functions = getFunctions(undefined, 'asia-northeast1');
-      const createFirebaseToken = httpsCallable(functions, 'createFirebaseToken');
+      // httpsCallableの代わりにfetchを直接使用（LINE内ブラウザ対応）
+      const response = await fetch(
+        'https://asia-northeast1-mapika-487214.cloudfunctions.net/createFirebaseToken',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            data: {
+              liffUserId: userProfile.userId,
+              displayName: userProfile.displayName,
+              pictureUrl: userProfile.pictureUrl,
+            }
+          }),
+        }
+      );
 
-      const result = await createFirebaseToken({
-        liffUserId: userProfile.userId,
-        displayName: userProfile.displayName,
-        pictureUrl: userProfile.pictureUrl,
-      });
+      console.log("[Auth]", `fetch完了 status:${response.status}`);
 
-      const token = (result.data as { token: string }).token;
-
-      if (!token) {
-        throw new Error('Custom token is empty');
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
       }
 
-      console.log('[Firebase Auth] Custom token received, signing in...');
-      await signInWithCustomToken(auth, token);
-      console.log('[Firebase Auth] Successfully signed in!');
+      const result = await response.json();
+      console.log("[Auth]", 'JSON解析完了');
 
-      // 認証状態が反映されるまで少し待つ
-      await new Promise(resolve => setTimeout(resolve, 500));
+      // Cloud Functionのレスポンス形式を確認
+      const token = result.result?.token || result.token;
+
+      if (!token) {
+        console.log("[Auth]", `トークンなし: ${JSON.stringify(result).slice(0, 100)}`);
+        throw new Error('Empty token');
+      }
+
+      console.log("[Auth]", `トークン取得(${token.length}文字)`);
+      console.log("[Auth]", 'REST API signIn中...');
+
+      // LINE内ブラウザではSDKが動作しないため、REST APIを直接使用
+      const apiKey = import.meta.env.VITE_FIREBASE_API_KEY;
+      const signInResponse = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=${apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token: token,
+            returnSecureToken: true,
+          }),
+        }
+      );
+
+      console.log("[Auth]", `REST signIn status:${signInResponse.status}`);
+
+      if (!signInResponse.ok) {
+        const errorData = await signInResponse.json();
+        console.log("[Auth]", `REST signInエラー: ${JSON.stringify(errorData).slice(0, 80)}`);
+        throw new Error(`SignIn failed: ${signInResponse.status}`);
+      }
+
+      await signInResponse.json(); // REST API response (not used directly)
+      console.log("[Auth]", 'REST signIn成功！');
+
+      // SDKにサインイン状態を反映（バックグラウンドで実行、待機しない）
+      console.log("[Auth]", 'SDK状態更新中...');
+      signInWithCustomToken(auth, token).catch(() => {});
+
+      console.log("[Auth]", '認証完了！');
     } catch (error: any) {
-      console.error('[Firebase Auth] Failed to sign in:', error);
-      // エラーが発生した場合のみユーザーに通知
-      alert('認証エラーが発生しました。ページを再読み込みしてください。');
+      console.error('[Firebase Auth] ========== FAILED ==========');
+      await writeDebugLog('auth_failed', {
+        message: error?.message || 'unknown',
+        code: error?.code || 'unknown',
+        name: error?.name || 'unknown'
+      });
+      throw error;
     }
-  }, []);
+  }, [writeDebugLog]);
 
   // Stripe アカウント ID を取得・更新
   useEffect(() => {
@@ -777,17 +682,22 @@ export function UnifiedApp() {
     // 即座にUIを表示（認証はバックグラウンドで実行）
     setIsLiffReady(true);
 
+    // 最初のログを即座に書き込む（デバッグ用）
+    console.log("[Auth]", 'useEffect開始');
+
     let retryCount = 0;
     const maxRetries = 5;
     let retryTimeout: NodeJS.Timeout | null = null;
     let isComponentMounted = true;
 
     async function initLiff(): Promise<boolean> {
+      console.log("[Auth]", 'initLiff開始');
+
       // デモモードの場合はLIFFログインをスキップ
       const params = new URLSearchParams(window.location.search);
       const isDemoMode = params.get('demo') === '1' || params.get('demo') === 'true';
       if (isDemoMode) {
-        console.log('[LIFF] Demo mode - skipping login');
+        console.log("[Auth]", 'デモモード');
         return true;
       }
 
@@ -796,12 +706,13 @@ export function UnifiedApp() {
                            params.has('code') ||
                            params.has('access_token');
 
-      console.log('[LIFF] Has LIFF auth params:', hasLiffState);
-      console.log('[LIFF] Attempt:', retryCount + 1, '/', maxRetries);
+      console.log("[Auth]", `hasLiffState: ${hasLiffState}`);
 
       try {
         // URLからロールを判定してLIFF IDを選択
         const urlRole = detectRoleFromUrl();
+        console.log("[Auth]", `role: ${urlRole}`);
+
         const liffId = urlRole === 'host'
           ? (import.meta.env.VITE_LIFF_ID_HOST || '2009119170-Zn9SINOi')
           : (import.meta.env.VITE_LIFF_ID_CREW || '2009119170-QRoM98xM');
@@ -820,66 +731,84 @@ export function UnifiedApp() {
         console.log('[LIFF] Current URL:', window.location.href);
         console.log('[LIFF] Redirect URL:', cleanRedirectUrl);
 
+        console.log("[Auth]", 'liff.init呼び出し中...');
+
         await liff.init({ liffId });
 
-        console.log('[LIFF] Init successful');
+        console.log("[Auth]", 'liff.init成功');
 
         const inClient = liff.isInClient();
         const loggedIn = liff.isLoggedIn();
         const os = liff.getOS();
-        const context = liff.getContext();
 
-        console.log('[LIFF] isInClient:', inClient);
-        console.log('[LIFF] isLoggedIn:', loggedIn);
-        console.log('[LIFF] OS:', os);
-        console.log('[LIFF] Context:', context);
+        console.log("[Auth]", `inClient:${inClient} loggedIn:${loggedIn} os:${os}`);
 
         if (!isComponentMounted) return false;
         setIsInLineApp(inClient);
 
         // LIFF認証パラメータがURLにある場合、クリーンなURLに置換
         if (hasLiffState && loggedIn) {
-          console.log('[LIFF] Cleaning URL after login redirect');
           window.history.replaceState({}, '', pathname);
         }
 
         // ログイン済みの場合、プロフィール取得
         if (loggedIn) {
-          console.log('[LIFF] User is logged in, getting profile...');
+          console.log("[Auth]", 'ログイン済み、プロフィール取得中...');
+          // ログイン成功したのでフラグをクリア（次回ログアウト後も自動ログインが機能するように）
+          const loginAttemptKey = `mapika_liff_login_attempted_${urlRole || 'default'}`;
+          sessionStorage.removeItem(loginAttemptKey);
           if (!isComponentMounted) return false;
           setIsUserLoggedIn(true);
           try {
             const userProfile = await liff.getProfile();
+            console.log("[Auth]", `プロフィール取得: ${userProfile.displayName}`);
             if (!isComponentMounted) return false;
             const profileData = {
               userId: userProfile.userId,
               displayName: userProfile.displayName,
               pictureUrl: userProfile.pictureUrl,
             };
-            setProfile(profileData);
-            console.log('[LIFF] Profile loaded:', userProfile.displayName);
 
             // Firebase Auth にサインイン
+            console.log("[Auth]", 'Firebase Auth中...');
             await signInWithLiffProfile(profileData);
+            console.log("[Auth]", 'Firebase Auth完了');
+            if (!isComponentMounted) return false;
+
+            // Firebase Auth完了後にprofileをセット
+            setProfile(profileData);
+            console.log("[Auth]", 'プロフィール設定完了！');
 
             // URLからロールを自動設定
             if (urlRole && !localStorage.getItem('mapika_user_role')) {
               localStorage.setItem('mapika_user_role', urlRole);
               setUserRole(urlRole);
-              console.log('[LIFF] Role set from URL:', urlRole);
             }
-          } catch (profileError) {
-            console.error('[LIFF] Failed to get profile:', profileError);
-            // プロフィール取得失敗でもログイン自体は成功
+          } catch (profileError: any) {
+            console.log("[Auth]", `エラー: ${profileError?.message}`);
+            console.error('[LIFF] Failed:', profileError);
           }
           if (!isComponentMounted) return false;
           return true; // 成功
         } else {
-          // 未ログイン状態 - 自動リダイレクトはせず、地図を表示
-          // ユーザーがログインボタンを押したときにログインする
-          console.log('[LIFF] User NOT logged in - showing map without login');
-          console.log('[LIFF] User can login manually via button');
-          return true; // LIFF初期化自体は成功
+          // 未ログイン状態
+          const loginAttemptKey = `mapika_liff_login_attempted_${urlRole || 'default'}`;
+          const hasTriedLogin = sessionStorage.getItem(loginAttemptKey);
+          console.log("[Auth]", `未ログイン hasTriedLogin:${!!hasTriedLogin}`);
+
+          if (!hasTriedLogin) {
+            console.log("[Auth]", '自動ログイン開始...');
+            // ログイン試行フラグを設定（セッション中は1回のみ）
+            sessionStorage.setItem(loginAttemptKey, 'true');
+
+            // LINE認証ページにリダイレクト
+            liff.login({ redirectUri: cleanRedirectUrl });
+            return false; // リダイレクト中なのでfalseを返す
+          } else {
+            console.log("[Auth]", '既にログイン試行済み');
+            // 既にログイン試行済み（認証がキャンセルされたか失敗した場合）
+            return true; // LIFF初期化自体は成功
+          }
         }
       } catch (error) {
         console.error('[LIFF] Init error:', error);
@@ -952,11 +881,15 @@ export function UnifiedApp() {
               displayName: userProfile.displayName,
               pictureUrl: userProfile.pictureUrl,
             };
-            setProfile(profileData);
             console.log('[LIFF] Background: Profile loaded:', userProfile.displayName);
 
-            // Firebase Auth にサインイン
+            // Firebase Auth にサインイン（完了するまでFirestoreにアクセスできない）
             await signInWithLiffProfile(profileData);
+            if (!isComponentMounted) return;
+
+            // Firebase Auth完了後にprofileをセット
+            setProfile(profileData);
+            console.log('[LIFF] Background: Firebase Auth complete, profile set');
 
             // URLからロールを自動設定
             const urlRole = detectRoleFromUrl();
@@ -1087,6 +1020,24 @@ export function UnifiedApp() {
     };
   }, [demoMode, userRole, profile?.userId]); // 認証完了時に再実行
 
+  // ホスト初回オンボーディング：物件がゼロの場合にモーダルを表示
+  useEffect(() => {
+    // 条件: ホスト & 物件ロード完了 & 物件ゼロ & 未完了
+    if (
+      userRole === 'host' &&
+      !isLoadingProperties &&
+      properties.length === 0 &&
+      !hasCompletedOnboarding &&
+      profile?.userId
+    ) {
+      // 少し遅延させて自然な表示に
+      const timer = setTimeout(() => {
+        setShowOnboardingModal(true);
+      }, 500);
+      return () => clearTimeout(timer);
+    }
+  }, [userRole, isLoadingProperties, properties.length, hasCompletedOnboarding, profile?.userId]);
+
   // Firestoreからリアルタイムで公開タスクを読み込む（リトライ付き）
   useEffect(() => {
     // 認証完了まで待つ（デモモードまたはクルーの場合）
@@ -1213,8 +1164,8 @@ export function UnifiedApp() {
   // 位置情報取得
   useEffect(() => {
     if (isLiffReady) {
-      // デモモード時またはホストは恩納村に固定
-      if (demoMode || userRole === 'host') {
+      // デモモード時のみ恩納村に固定
+      if (demoMode) {
         setUserLocation(ONNA_VILLAGE);
         return;
       }
@@ -1264,27 +1215,38 @@ export function UnifiedApp() {
     return timeUntilCheckout <= threeHoursInMs && timeUntilCheckout > 0;
   }, []);
 
-  // タスクフィルタリング（MOCK_TASKSと公開されたタスクを結合）
-  // クルービューではモックデータを非表示（userRoleがnullの場合も非表示）
+  // タスクフィルタリング（Firestoreの公開タスクを使用）
   const allTasks = useMemo(() => {
-    const baseTasks = userRole === 'host'
-      ? [...MOCK_TASKS, ...publishedTasks]
-      : publishedTasks;
+    const baseTasks = publishedTasks;
 
-    // 緊急ステータスを動的に計算
-    return baseTasks.map(task => ({
-      ...task,
-      is_emergency: task.is_emergency || calculateEmergencyStatus(task),
-    }));
-  }, [publishedTasks, userRole, calculateEmergencyStatus]);
+    // 緊急ステータスと物件写真URLを動的に計算
+    return baseTasks.map(task => {
+      // 物件写真URLがない場合は物件から取得
+      const property = properties.find(p => p.id === task.propertyId);
+      const photoUrl = task.photoUrl || property?.photoUrl || property?.photos?.[0];
+
+      return {
+        ...task,
+        photoUrl,
+        is_emergency: task.is_emergency || calculateEmergencyStatus(task),
+      };
+    });
+  }, [publishedTasks, userRole, calculateEmergencyStatus, properties]);
 
   // ホスト用: 緊急ステータス付きの公開タスク
   const publishedTasksWithEmergency = useMemo(() => {
-    return publishedTasks.map(task => ({
-      ...task,
-      is_emergency: task.is_emergency || calculateEmergencyStatus(task),
-    }));
-  }, [publishedTasks, calculateEmergencyStatus]);
+    return publishedTasks.map(task => {
+      // 物件写真URLがない場合は物件から取得
+      const property = properties.find(p => p.id === task.propertyId);
+      const photoUrl = task.photoUrl || property?.photoUrl || property?.photos?.[0];
+
+      return {
+        ...task,
+        photoUrl,
+        is_emergency: task.is_emergency || calculateEmergencyStatus(task),
+      };
+    });
+  }, [publishedTasks, calculateEmergencyStatus, properties]);
 
   const { tasks } = useMemo(() => {
     let filtered = allTasks;
@@ -1295,17 +1257,19 @@ export function UnifiedApp() {
       filtered = filtered.filter((task) => task.status === 'open');
     }
 
-    // 日付フィルター（クルー用）
-    if (filterDate && userRole === 'crew') {
-      const filterDateObj = new Date(filterDate);
+    // 日付フィルター（クルー用）- 期間で絞り込み
+    if ((filterDateFrom || filterDateTo) && userRole === 'crew') {
+      const fromDate = filterDateFrom ? new Date(filterDateFrom) : null;
+      const toDate = filterDateTo ? new Date(filterDateTo) : null;
+      if (fromDate) fromDate.setHours(0, 0, 0, 0);
+      if (toDate) toDate.setHours(23, 59, 59, 999);
+
       filtered = filtered.filter((task) => {
         if (!task.scheduledDate?.seconds) return true;
         const taskDate = new Date(task.scheduledDate.seconds * 1000);
-        return (
-          taskDate.getFullYear() === filterDateObj.getFullYear() &&
-          taskDate.getMonth() === filterDateObj.getMonth() &&
-          taskDate.getDate() === filterDateObj.getDate()
-        );
+        if (fromDate && taskDate < fromDate) return false;
+        if (toDate && taskDate > toDate) return false;
+        return true;
       });
     }
 
@@ -1345,7 +1309,12 @@ export function UnifiedApp() {
 
     // レーティングフィルター（カラー別: 0=すべて, 5=ゴールド, 4=ブルー, 3=グリーン, -1=グレー(★1-2)）
     if (selectedRating !== 0) {
-      filtered = filtered.filter((task) => filterByPriceRating(task.priceRating || 3, selectedRating));
+      filtered = filtered.filter((task) => {
+        const rating = task.priceRating || (task.marketAverage && task.marketAverage > 0
+          ? getPriceRatingFromAmount(task.pricing.amount, task.marketAverage)
+          : 3);
+        return filterByPriceRating(rating, selectedRating);
+      });
     }
 
     // 金額範囲フィルター
@@ -1369,10 +1338,16 @@ export function UnifiedApp() {
       });
     } else if (sortBy === 'rating') {
       filtered = [...filtered].sort((a, b) => (b.priceRating || 3) - (a.priceRating || 3));
+    } else if (sortBy === 'date') {
+      filtered = [...filtered].sort((a, b) => {
+        const dateA = a.scheduledDate?.seconds || 0;
+        const dateB = b.scheduledDate?.seconds || 0;
+        return dateA - dateB; // 日付が近い順（昇順）
+      });
     }
 
     return { tasks: filtered, nearbyCount: filtered.length, totalCount: allTasks.length };
-  }, [allTasks, userLocation, selectedRadius, selectedRating, priceMin, priceMax, sortBy, userRole, filterDate, filterTimeStart, filterTimeEnd]);
+  }, [allTasks, userLocation, selectedRadius, selectedRating, priceMin, priceMax, sortBy, userRole, filterDateFrom, filterDateTo, filterTimeStart, filterTimeEnd]);
 
   // 進行中タスク（自分が担当しているタスク）
   const inProgressTasks = useMemo(() => {
@@ -1393,9 +1368,10 @@ export function UnifiedApp() {
   }, [allTasks, profile?.userId]);
 
   // ハンドラー
-  const handleTaskClick = useCallback(async (task: TaskForMap) => {
+  const handleTaskClick = useCallback(async (task: TaskForMap, reportOnly = false) => {
     setSelectedTask(task);
     setIsDrawerOpen(true);
+    setIsReportOnlyMode(reportOnly);
 
     // Reset previous data
     setCleaningPhotos([]);
@@ -1405,26 +1381,35 @@ export function UnifiedApp() {
     // Fetch photo reports, AI analysis, and issue reports for completed/reviewing tasks
     if (['in_progress', 'reviewing', 'completed'].includes(task.status)) {
       try {
-        // Fetch cleaning photos
-        const photosSnapshot = await getDocs(collection(db, 'tasks', task.id, 'cleaningPhotos'));
-        const photos = photosSnapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data(),
-        })) as CleaningPhoto[];
+        // Fetch cleaning photos (stored in top-level collection, not subcollection)
+        const photosQuery = query(
+          collection(db, 'cleaningPhotos'),
+          where('taskId', '==', task.id)
+        );
+        const photosSnapshot = await getDocs(photosQuery);
+        const photos = photosSnapshot.docs
+          .map(doc => ({
+            id: doc.id,
+            ...doc.data(),
+          }))
+          .filter(photo => (photo as any).type !== 'arrival') as CleaningPhoto[]; // 到着写真を除外
         setCleaningPhotos(photos);
 
-        // Fetch AI analysis
-        const analysisSnapshot = await getDocs(collection(db, 'tasks', task.id, 'aiAnalysis'));
-        if (!analysisSnapshot.empty) {
-          const analysisDoc = analysisSnapshot.docs[0];
+        // AI analysis is stored in task.analysis field, not a subcollection
+        // We get it from the task document itself
+        if ((task as any).analysis) {
           setAiAnalysis({
-            id: analysisDoc.id,
-            ...analysisDoc.data(),
+            id: task.id,
+            ...(task as any).analysis,
           } as AIAnalysisResult);
         }
 
-        // Fetch issue reports
-        const issuesSnapshot = await getDocs(collection(db, 'tasks', task.id, 'issueReports'));
+        // Fetch issue reports (stored in top-level collection, not subcollection)
+        const issuesQuery = query(
+          collection(db, 'issueReports'),
+          where('taskId', '==', task.id)
+        );
+        const issuesSnapshot = await getDocs(issuesQuery);
         const issues = issuesSnapshot.docs.map(doc => ({
           id: doc.id,
           ...doc.data(),
@@ -1458,11 +1443,11 @@ export function UnifiedApp() {
           displayName: userProfile.displayName,
           pictureUrl: userProfile.pictureUrl,
         };
-        setProfile(profileData);
         setIsUserLoggedIn(true);
 
-        // Firebase Auth にサインイン
+        // Firebase Auth にサインイン（完了後にprofileをセット）
         await signInWithLiffProfile(profileData);
+        setProfile(profileData);
       }
     } catch (error) {
       console.error('[Login] Error:', error);
@@ -1506,13 +1491,26 @@ export function UnifiedApp() {
     }
   }, [isUserLoggedIn, handleLogin, handleCloseDrawer, profile]);
 
-  const handleStartWork = useCallback((task: TaskForMap) => {
+  const handleStartWork = useCallback(async (task: TaskForMap) => {
     if (!isUserLoggedIn) {
       handleLogin();
       return;
     }
     setWorkflowTask(task);
     handleCloseDrawer();
+
+    // 既存の問題報告数を取得
+    try {
+      const issuesQuery = query(
+        collection(db, 'issueReports'),
+        where('taskId', '==', task.id)
+      );
+      const issuesSnapshot = await getDocs(issuesQuery);
+      setWorkflowIssueCount(issuesSnapshot.size);
+    } catch (error) {
+      console.error('[WorkflowIssueCount] Failed to fetch:', error);
+      setWorkflowIssueCount(0);
+    }
   }, [isUserLoggedIn, handleLogin, handleCloseDrawer]);
 
   const handleCleaningComplete = useCallback(() => {
@@ -1525,6 +1523,7 @@ export function UnifiedApp() {
     }
     setWorkflowTask(null);
   }, [workflowTask]);
+
 
   // 場所検索
   const handleLocationSearch = useCallback(async () => {
@@ -1543,6 +1542,16 @@ export function UnifiedApp() {
       if (data.status === 'OK' && data.results.length > 0) {
         const location = data.results[0].geometry.location;
         setUserLocation({ lat: location.lat, lng: location.lng });
+
+        // 検索履歴に追加（重複を除去、最大10件）
+        const newEntry = { query: searchQuery.trim(), lat: location.lat, lng: location.lng };
+        setSearchHistory(prev => {
+          const filtered = prev.filter(h => h.query !== newEntry.query);
+          const updated = [newEntry, ...filtered].slice(0, 10);
+          safeStorage.setItem('mapika_search_history', JSON.stringify(updated));
+          return updated;
+        });
+
         setShowLocationSearch(false);
         setSearchQuery('');
       } else {
@@ -1752,12 +1761,12 @@ export function UnifiedApp() {
             </h1>
           )}
           {userRole && (
-            <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+            <span className={`text-xs px-2 py-0.5 rounded-full ${userRole === 'crew' ? 'bg-blue-100 text-blue-700' : 'bg-emerald-100 text-emerald-700'}`}>
               {userRole === 'crew' ? 'クルー' : 'ホスト'}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {/* ホスト用: マップタブ時のボタン */}
           {userRole === 'host' && activeTab === 'map' && (
             <>
@@ -1766,14 +1775,14 @@ export function UnifiedApp() {
                 <>
                   <button
                     onClick={() => setShowLocationSearch(true)}
-                    className="w-11 h-11 rounded-xl bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-600 transition-colors"
+                    className="w-9 h-9 rounded-lg bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-600 transition-colors"
                     title="場所検索"
                   >
-                    <StatusIcon type="search" className="w-5 h-5" />
+                    <StatusIcon type="search" className="w-4 h-4" />
                   </button>
                   <button
                     onClick={() => setShowFilters(!showFilters)}
-                    className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors ${
                       showFilters || selectedRating > 0 || selectedRadius > 0
                         ? 'text-white'
                         : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
@@ -1781,17 +1790,17 @@ export function UnifiedApp() {
                     style={showFilters || selectedRating > 0 || selectedRadius > 0 ? { backgroundColor: BRAND_GREEN } : undefined}
                     title="フィルター"
                   >
-                    <StatusIcon type="filter" className="w-5 h-5" />
+                    <StatusIcon type="filter" className="w-4 h-4" />
                   </button>
                 </>
               )}
               {/* 最高清掃料物件へジャンプ（常に表示） */}
               <button
                 onClick={handleJumpToHighestFeeProperty}
-                className="w-11 h-11 rounded-xl bg-gray-100 hover:bg-emerald-100 flex items-center justify-center text-gray-600 hover:text-emerald-600 transition-colors"
+                className="w-9 h-9 rounded-lg bg-gray-100 hover:bg-emerald-100 flex items-center justify-center text-gray-600 hover:text-emerald-600 transition-colors"
                 title="最高清掃料物件へ移動"
               >
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                   <circle cx="12" cy="12" r="4" />
                   <line x1="12" y1="2" x2="12" y2="6" />
                   <line x1="12" y1="18" x2="12" y2="22" />
@@ -1802,11 +1811,11 @@ export function UnifiedApp() {
               {/* ビュー切り替え */}
               <button
                 onClick={() => setHostViewMode(hostViewMode === 'map' ? 'properties' : 'map')}
-                className="w-11 h-11 rounded-xl text-white flex items-center justify-center"
+                className="w-9 h-9 rounded-lg text-white flex items-center justify-center"
                 style={{ backgroundColor: BRAND_GREEN }}
-                title={hostViewMode === 'map' ? '案件ビュー' : '物件ビュー'}
+                title={hostViewMode === 'map' ? 'マーケットビュー' : 'マイ物件ビュー'}
               >
-                <StatusIcon type={hostViewMode === 'map' ? 'location' : 'home'} className="w-5 h-5" />
+                <StatusIcon type={hostViewMode === 'map' ? 'location' : 'home'} className="w-4 h-4" />
               </button>
             </>
           )}
@@ -1815,27 +1824,38 @@ export function UnifiedApp() {
           {userRole === 'crew' && activeTab === 'map' && (
             <>
               {/* 現在地に戻るボタン */}
-              {userLocation && (
-                <button
-                  onClick={() => {
-                    setUserLocation({ ...userLocation });
-                  }}
-                  className="w-11 h-11 rounded-xl bg-gray-100 hover:bg-gray-200 flex items-center justify-center transition-colors"
-                  title="現在地に戻る"
-                >
-                  <div className="w-5 h-5 bg-emerald-500 rounded-full border-2 border-white" style={{ boxShadow: '0 0 0 2px #10B981' }} />
-                </button>
-              )}
+              <button
+                onClick={() => {
+                  // GPSから現在地を再取得
+                  navigator.geolocation.getCurrentPosition(
+                    (position) => {
+                      setUserLocation({
+                        lat: position.coords.latitude,
+                        lng: position.coords.longitude,
+                      });
+                    },
+                    (error) => {
+                      console.error('現在地の取得に失敗:', error);
+                      alert('現在地を取得できませんでした。位置情報の許可を確認してください。');
+                    },
+                    { enableHighAccuracy: true, timeout: 10000 }
+                  );
+                }}
+                className="w-9 h-9 rounded-lg bg-gray-100 hover:bg-gray-200 flex items-center justify-center transition-colors"
+                title="現在地に戻る"
+              >
+                <div className="w-4 h-4 rounded-full border-2 border-white" style={{ backgroundColor: '#00BF00', boxShadow: '0 0 0 2px #00BF00' }} />
+              </button>
               <button
                 onClick={() => setShowLocationSearch(true)}
-                className="w-11 h-11 rounded-xl bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-600 transition-colors"
+                className="w-9 h-9 rounded-lg bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-600 transition-colors"
                 title="場所検索"
               >
-                <StatusIcon type="search" className="w-5 h-5" />
+                <StatusIcon type="search" className="w-4 h-4" />
               </button>
               <button
                 onClick={() => setShowFilters(!showFilters)}
-                className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
+                className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors ${
                   showFilters || selectedRating > 0 || selectedRadius > 0
                     ? 'text-white'
                     : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
@@ -1843,7 +1863,7 @@ export function UnifiedApp() {
                 style={showFilters || selectedRating > 0 || selectedRadius > 0 ? { backgroundColor: BRAND_GREEN } : undefined}
                 title="フィルター"
               >
-                <StatusIcon type="filter" className="w-5 h-5" />
+                <StatusIcon type="filter" className="w-4 h-4" />
               </button>
             </>
           )}
@@ -1866,12 +1886,12 @@ export function UnifiedApp() {
 
           {/* プロフィール/ログインボタン */}
           {isUserLoggedIn && profile ? (
-            <div className="flex items-center justify-center w-11 h-11">
+            <div className="flex items-center justify-center w-9 h-9">
               {profile.pictureUrl ? (
-                <img src={profile.pictureUrl} alt="" className="w-9 h-9 rounded-full border-2 border-green-400" />
+                <img src={profile.pictureUrl} alt="" className="w-8 h-8 rounded-full border-2 border-green-400" />
               ) : (
-                <div className="w-9 h-9 rounded-full bg-green-100 flex items-center justify-center text-green-600 text-base">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                <div className="w-8 h-8 rounded-full bg-green-100 flex items-center justify-center text-green-600 text-base">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>
                 </div>
               )}
             </div>
@@ -1924,11 +1944,22 @@ export function UnifiedApp() {
             <ScheduleView
               tasks={publishedTasksWithEmergency}
               reservations={reservations}
-              properties={properties.map(p => ({ id: p.id, name: p.name }))}
+              properties={properties.map(p => ({ id: p.id, name: p.name, photos: p.photos }))}
+              fullProperties={properties.map(p => ({
+                id: p.id,
+                name: p.name,
+                location: { latitude: p.geo.lat, longitude: p.geo.lng },
+                photos: p.photos ? p.photos.map(url => ({ url })) : undefined,
+                settings: {
+                  defaultCheckoutTime: '10:00',
+                  cleaningStartTime: '11:00',
+                  defaultCleaningFee: p.cleaningFee,
+                  requires_photo_report: true,
+                },
+              }))}
               onTaskClick={handleTaskClick}
               onAddCleaning={(propertyId, date) => {
                 console.log('[Schedule] Add cleaning for:', propertyId, date);
-                // TODO: タスク作成ダイアログ
               }}
               onPropertyClick={(propertyId) => {
                 const prop = properties.find(p => p.id === propertyId);
@@ -1951,6 +1982,11 @@ export function UnifiedApp() {
                       <TaskMap
                         tasks={tasks}
                         onTaskClick={handleTaskClick}
+                        properties={properties}
+                        onPropertyClick={(property) => {
+                          const fullProperty = properties.find(p => p.id === property.id);
+                          if (fullProperty) setSelectedProperty(fullProperty);
+                        }}
                         loading={false}
                         userLocation={userLocation}
                         defaultCenter={demoMode ? ONNA_VILLAGE : OKINAWA_CENTER}
@@ -1989,7 +2025,7 @@ export function UnifiedApp() {
                                 <button
                                   key={option.value}
                                   onClick={() => setSelectedRating(option.value)}
-                                  className={`px-2.5 py-1.5 rounded-full text-xs font-medium transition-all ${
+                                  className={`px-2.5 py-1.5 rounded-full text-xs font-medium transition-all flex items-center gap-1 ${
                                     selectedRating === option.value
                                       ? 'text-white shadow-md'
                                       : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
@@ -1998,6 +2034,12 @@ export function UnifiedApp() {
                                     backgroundColor: option.color || BRAND_GREEN
                                   } : undefined}
                                 >
+                                  {option.dotColor && (
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full inline-block"
+                                      style={{ backgroundColor: selectedRating === option.value ? '#fff' : option.dotColor }}
+                                    />
+                                  )}
                                   {option.label}
                                 </button>
                               ))}
@@ -2072,7 +2114,7 @@ export function UnifiedApp() {
                             <button
                               key={option.value}
                               onClick={() => setSelectedRating(option.value)}
-                              className={`px-2.5 py-1.5 rounded-full text-xs font-medium transition-all ${
+                              className={`px-2.5 py-1.5 rounded-full text-xs font-medium transition-all flex items-center gap-1 ${
                                 selectedRating === option.value
                                   ? 'text-white shadow-md'
                                   : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
@@ -2081,6 +2123,12 @@ export function UnifiedApp() {
                                 backgroundColor: option.color || BRAND_GREEN
                               } : undefined}
                             >
+                              {option.dotColor && (
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full inline-block"
+                                  style={{ backgroundColor: selectedRating === option.value ? '#fff' : option.dotColor }}
+                                />
+                              )}
                               {option.label}
                             </button>
                           ))}
@@ -2092,18 +2140,28 @@ export function UnifiedApp() {
                           <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
                           </svg>
-                          日付
+                          日付期間
                         </p>
-                        <div className="flex gap-2 items-center">
+                        <div className="flex gap-1.5 items-center">
                           <input
                             type="date"
-                            value={filterDate}
-                            onChange={(e) => setFilterDate(e.target.value)}
-                            className="flex-1 px-2 py-1 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            value={filterDateFrom}
+                            onChange={(e) => setFilterDateFrom(e.target.value)}
+                            className="flex-1 px-1.5 py-1 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
                           />
-                          {filterDate && (
+                          <span className="text-gray-400 text-xs">〜</span>
+                          <input
+                            type="date"
+                            value={filterDateTo}
+                            onChange={(e) => setFilterDateTo(e.target.value)}
+                            className="flex-1 px-1.5 py-1 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          />
+                          {(filterDateFrom || filterDateTo) && (
                             <button
-                              onClick={() => setFilterDate('')}
+                              onClick={() => {
+                                setFilterDateFrom('');
+                                setFilterDateTo('');
+                              }}
                               className="text-gray-400 hover:text-gray-600"
                             >
                               ×
@@ -2149,10 +2207,11 @@ export function UnifiedApp() {
                         </div>
                       </div>
                       {/* フィルタークリアボタン */}
-                      {(filterDate || filterTimeStart || filterTimeEnd || selectedRadius > 0 || selectedRating > 0) && (
+                      {(filterDateFrom || filterDateTo || filterTimeStart || filterTimeEnd || selectedRadius > 0 || selectedRating > 0) && (
                         <button
                           onClick={() => {
-                            setFilterDate('');
+                            setFilterDateFrom('');
+                            setFilterDateTo('');
                             setFilterTimeStart('');
                             setFilterTimeEnd('');
                             setSelectedRadius(0);
@@ -2286,7 +2345,7 @@ export function UnifiedApp() {
             {/* 物件リスト */}
             <div className="space-y-3">
               {properties.map(property => {
-                const config = PROPERTY_STATUS_CONFIG[property.status];
+                const config = PROPERTY_STATUS_CONFIG[property.status] || PROPERTY_STATUS_CONFIG.vacant;
                 const isSelected = selectedForDelete.has(property.id);
                 return (
                   <div
@@ -2341,9 +2400,6 @@ export function UnifiedApp() {
                           <p className="text-xs text-gray-500">{property.address}</p>
                         </div>
                       </div>
-                      <span className={`px-2 py-1 rounded-full text-xs font-medium ${config.bgColor} ${config.color} border ${config.borderColor} flex items-center gap-1 ${config.animate ? 'animate-pulse-slow' : ''}`}>
-                        <StatusIcon type={config.iconType} className="w-3 h-3" /> {config.label}
-                      </span>
                     </div>
 
                     {property.status === 'cleaning_in_progress' && property.cleaningCrew && (
@@ -2411,11 +2467,11 @@ export function UnifiedApp() {
               <button
                 onClick={() => setShowFilters(!showFilters)}
                 className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 text-sm font-medium transition-colors ${
-                  showFilters || selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none' || filterDate || filterTimeStart || filterTimeEnd
+                  showFilters || selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || (sortBy !== 'date' && sortBy !== 'none') || filterDateFrom || filterDateTo || filterTimeStart || filterTimeEnd
                     ? 'text-white'
                     : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                 }`}
-                style={showFilters || selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none' || filterDate || filterTimeStart || filterTimeEnd ? { backgroundColor: BRAND_GREEN } : undefined}
+                style={showFilters || selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || (sortBy !== 'date' && sortBy !== 'none') || filterDateFrom || filterDateTo || filterTimeStart || filterTimeEnd ? { backgroundColor: BRAND_GREEN } : undefined}
               >
                 <StatusIcon type="filter" className="w-4 h-4" />
                 絞り込み
@@ -2436,13 +2492,13 @@ export function UnifiedApp() {
                     </p>
                     <div className="flex gap-1.5 flex-wrap">
                       <button
-                        onClick={() => setSortBy('none')}
+                        onClick={() => setSortBy('date')}
                         className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                          sortBy === 'none' ? 'text-white' : 'bg-gray-100 text-gray-600'
+                          sortBy === 'date' ? 'text-white' : 'bg-gray-100 text-gray-600'
                         }`}
-                        style={sortBy === 'none' ? { backgroundColor: BRAND_GREEN } : undefined}
+                        style={sortBy === 'date' ? { backgroundColor: BRAND_GREEN } : undefined}
                       >
-                        デフォルト
+                        日付が近い順
                       </button>
                       <button
                         onClick={() => setSortBy('price-high')}
@@ -2501,30 +2557,33 @@ export function UnifiedApp() {
                     </div>
                   </div>
 
-                  {/* ランク */}
+                  {/* 報酬ランク */}
                   <div>
                     <p className="text-xs text-gray-500 mb-1.5 flex items-center gap-1">
-                      <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
-                        <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/>
-                      </svg>
-                      ランク
+                      <StatusIcon type="coin" className="w-3 h-3" />
+                      報酬ランク
                     </p>
                     <div className="flex gap-1.5 flex-wrap">
-                      {[0, 3, 4, 5].map((rating) => (
+                      {PRICE_RATING_FILTER_OPTIONS.map((option) => (
                         <button
-                          key={rating}
-                          onClick={() => setSelectedRating(rating)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                            selectedRating === rating ? 'text-white' : 'bg-gray-100 text-gray-600'
+                          key={option.value}
+                          onClick={() => setSelectedRating(option.value)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1 ${
+                            selectedRating === option.value
+                              ? 'text-white'
+                              : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                           }`}
-                          style={selectedRating === rating ? { backgroundColor: BRAND_GREEN } : undefined}
+                          style={selectedRating === option.value ? {
+                            backgroundColor: option.color || BRAND_GREEN
+                          } : undefined}
                         >
-                          {rating === 0 ? '全て' : (
-                            <span className="flex items-center gap-0.5">
-                              <StatusIcon type="star" className="w-3 h-3" />
-                              {rating}以上
-                            </span>
+                          {option.dotColor && (
+                            <span
+                              className="w-2.5 h-2.5 rounded-full inline-block"
+                              style={{ backgroundColor: selectedRating === option.value ? '#fff' : option.dotColor }}
+                            />
                           )}
+                          {option.label}
                         </button>
                       ))}
                     </div>
@@ -2553,24 +2612,34 @@ export function UnifiedApp() {
                     </div>
                   </div>
 
-                  {/* 日付 */}
+                  {/* 日付期間 */}
                   <div>
                     <p className="text-xs text-gray-500 mb-1.5 flex items-center gap-1">
                       <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
                       </svg>
-                      日付
+                      日付期間
                     </p>
                     <div className="flex gap-2 items-center">
                       <input
                         type="date"
-                        value={filterDate}
-                        onChange={(e) => setFilterDate(e.target.value)}
+                        value={filterDateFrom}
+                        onChange={(e) => setFilterDateFrom(e.target.value)}
                         className="flex-1 px-2 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
                       />
-                      {filterDate && (
+                      <span className="text-gray-400 text-xs">〜</span>
+                      <input
+                        type="date"
+                        value={filterDateTo}
+                        onChange={(e) => setFilterDateTo(e.target.value)}
+                        className="flex-1 px-2 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                      {(filterDateFrom || filterDateTo) && (
                         <button
-                          onClick={() => setFilterDate('')}
+                          onClick={() => {
+                            setFilterDateFrom('');
+                            setFilterDateTo('');
+                          }}
                           className="text-gray-400 hover:text-gray-600 text-sm"
                         >
                           ×
@@ -2616,15 +2685,16 @@ export function UnifiedApp() {
                   </div>
 
                   {/* クリアボタン */}
-                  {(selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || sortBy !== 'none' || filterDate || filterTimeStart || filterTimeEnd) && (
+                  {(selectedRating > 0 || selectedRadius > 0 || priceMin > 0 || priceMax > 0 || (sortBy !== 'date' && sortBy !== 'none') || filterDateFrom || filterDateTo || filterTimeStart || filterTimeEnd) && (
                     <button
                       onClick={() => {
                         setSelectedRating(0);
                         setSelectedRadius(0);
                         setPriceMin(0);
                         setPriceMax(0);
-                        setSortBy('none');
-                        setFilterDate('');
+                        setSortBy('date');
+                        setFilterDateFrom('');
+                        setFilterDateTo('');
                         setFilterTimeStart('');
                         setFilterTimeEnd('');
                       }}
@@ -2649,7 +2719,10 @@ export function UnifiedApp() {
                 </div>
               ) : (
                 tasks.map((task) => {
-                  const rating = task.priceRating || 3;
+                  // priceRatingが設定されていない場合は、報酬額と相場から計算
+                  const rating = task.priceRating || (task.marketAverage && task.marketAverage > 0
+                    ? getPriceRatingFromAmount(task.pricing.amount, task.marketAverage)
+                    : 3);
                   const distance = userLocation
                     ? calculateDistance(userLocation.lat, userLocation.lng, task.geo.lat, task.geo.lng)
                     : null;
@@ -2671,7 +2744,7 @@ export function UnifiedApp() {
                     switch (rating) {
                       case 5: // ゴールド - お宝案件
                         return {
-                          container: 'bg-amber-50 border-2 border-amber-400 shadow-lg animate-border-pulse',
+                          container: 'bg-amber-50 border-2 border-amber-400 shadow-lg animate-gold-border-pulse',
                           isGold: true,
                           isEmergency: false,
                         };
@@ -2734,7 +2807,7 @@ export function UnifiedApp() {
                             </span>
                           </div>
                           <div className="flex items-center justify-between mb-2">
-                            <PriceRatingBadge level={rating as PriceRatingLevel} size="sm" />
+                            <PriceRatingBadge level={rating as PriceRatingLevel} size="sm" showStars={false} />
                             {task.marketAverage && (
                               <span className="text-xs text-gray-400">相場 ¥{task.marketAverage.toLocaleString()}</span>
                             )}
@@ -2772,14 +2845,16 @@ export function UnifiedApp() {
                           {/* ゴールドのキラキラエフェクト */}
                           {cardStyle.isGold && (
                             <div className="absolute inset-0 pointer-events-none overflow-hidden">
-                              <div className="absolute top-1 right-1 text-amber-400 animate-sparkle-star text-sm">✦</div>
-                              <div className="absolute bottom-2 left-1 text-amber-300 animate-sparkle-star-delayed text-xs">✦</div>
+                              <div className="absolute top-1 right-1 text-amber-400 animate-sparkle-star text-xl">✦</div>
+                              <div className="absolute bottom-2 left-1 text-amber-300 animate-sparkle-star-delayed text-base">✦</div>
                             </div>
                           )}
                           {/* 緊急マーク */}
                           {cardStyle.isEmergency && (
                             <div className="absolute inset-0 pointer-events-none flex items-center justify-center bg-red-500/20">
-                              <span className="text-3xl animate-pulse">🚨</span>
+                              <svg className="w-8 h-8 text-red-500 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                <path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                              </svg>
                             </div>
                           )}
                         </div>
@@ -2819,33 +2894,91 @@ export function UnifiedApp() {
                     task.status === 'reviewing' ? 'レビュー待ち' : task.status;
 
                   const statusColor =
-                    task.status === 'matched' ? 'bg-blue-50 text-blue-700 border-blue-200' :
-                    task.status === 'in_progress' ? 'bg-green-50 text-green-700 border-green-200' :
-                    'bg-yellow-50 text-yellow-700 border-yellow-200';
+                    task.status === 'matched' ? 'bg-teal-100 text-teal-700' :
+                    task.status === 'in_progress' ? 'bg-blue-100 text-blue-700' :
+                    'bg-yellow-100 text-yellow-700';
 
                   const statusIcon =
                     task.status === 'matched' ? 'clock' :
                     task.status === 'in_progress' ? 'sparkle' :
                     'hourglass';
 
+                  // カードスタイル
+                  const cardStyle =
+                    task.status === 'matched' ? 'bg-teal-50 border-2 border-teal-400' :
+                    task.status === 'in_progress' ? 'bg-blue-50 border-2 border-blue-400 animate-cleaning-pulse' :
+                    'bg-yellow-50 border-2 border-yellow-400';
+
+                  const priceColor =
+                    task.status === 'matched' ? 'text-teal-600' :
+                    task.status === 'in_progress' ? 'text-blue-600' :
+                    'text-yellow-600';
+
+                  const distance = userLocation
+                    ? calculateDistance(userLocation.lat, userLocation.lng, task.geo.lat, task.geo.lng)
+                    : null;
+
+                  // priceRatingが設定されていない場合は、報酬額と相場から計算
+                  const rating = task.priceRating || (task.marketAverage && task.marketAverage > 0
+                    ? getPriceRatingFromAmount(task.pricing.amount, task.marketAverage)
+                    : 3);
+
                   return (
                     <button
                       key={task.id}
                       onClick={() => handleTaskClick(task)}
-                      className="w-full p-4 rounded-2xl text-left bg-white border border-gray-200 shadow-sm transition-all hover:shadow-md active:scale-[0.98]"
+                      className={`w-full rounded-2xl text-left transition-all hover:shadow-lg active:scale-[0.98] overflow-hidden shadow-md ${cardStyle}`}
                     >
-                      <div className="flex justify-between items-start mb-2">
-                        <span className={`px-2 py-0.5 rounded-full text-xs font-medium border ${statusColor} flex items-center gap-1`}>
-                          <StatusIcon type={statusIcon} className="w-3 h-3" />
-                          {statusLabel}
-                        </span>
-                        <span className="font-bold text-gray-800 text-lg">
-                          ¥{task.pricing.amount.toLocaleString()}
-                        </span>
+                      <div className="flex">
+                        {/* 左側: タスク情報 */}
+                        <div className="flex-1 p-4">
+                          <div className="flex justify-between items-start mb-2">
+                            <span className={`px-2 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 ${statusColor}`}>
+                              <StatusIcon type={statusIcon} className="w-3 h-3" />
+                              {statusLabel}
+                            </span>
+                            <span className={`font-bold text-lg ${priceColor}`}>
+                              ¥{task.pricing.amount.toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between mb-2">
+                            <PriceRatingBadge level={rating as PriceRatingLevel} size="sm" showStars={false} />
+                            {task.marketAverage && (
+                              <span className="text-xs text-gray-400">相場 ¥{task.marketAverage.toLocaleString()}</span>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <p className="text-sm text-gray-600">{task.checkoutTime} チェックアウト</p>
+                            {distance !== null && (
+                              <span className="text-xs text-gray-500 flex items-center gap-1">
+                                <StatusIcon type="location" className="w-3 h-3" />
+                                {distance < 1 ? `${Math.round(distance * 1000)}m` : `${distance.toFixed(1)}km`}
+                              </span>
+                            )}
+                          </div>
+                          {task.notes && <p className="text-xs text-gray-400 mt-1 truncate">{task.notes}</p>}
+                        </div>
+
+                        {/* 右側: 物件サムネイル */}
+                        <div className="w-24 flex-shrink-0 relative">
+                          {task.photoUrl ? (
+                            <img
+                              src={task.photoUrl}
+                              alt={task.propertyName || '物件'}
+                              className="w-full h-full object-cover"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                            />
+                          ) : (
+                            <div className="w-full h-full bg-gradient-to-br from-gray-100 to-gray-200 flex items-center justify-center">
+                              <svg className="w-8 h-8 text-gray-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+                              </svg>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                      <p className="font-medium text-gray-800 mb-1">{task.propertyName || '物件名未設定'}</p>
-                      <p className="text-sm text-gray-600">{task.checkoutTime} チェックアウト</p>
-                      <p className="text-xs text-gray-400 mt-1">{task.address || '住所未設定'}</p>
                     </button>
                   );
                 })
@@ -3198,7 +3331,7 @@ export function UnifiedApp() {
         )}
 
         {/* チャットタブ */}
-        {activeTab === 'chat' && profile && (
+        {activeTab === 'chat' && profile?.userId && (
           <div className="h-full pb-20">
             <ChatInbox
               userId={profile.userId}
@@ -3222,6 +3355,30 @@ export function UnifiedApp() {
                   </p>
                 </div>
 
+                {/* 役割切り替え（ホストのみ） */}
+                {userRole === 'host' && (
+                  <div className="bg-white rounded-xl p-4 shadow-sm">
+                    <h3 className="font-medium text-gray-800 mb-3">役割を切り替え</h3>
+                    <div className="flex gap-2">
+                      <button
+                        className="flex-1 py-3 rounded-lg font-medium bg-emerald-500 text-white"
+                      >
+                        ホスト
+                      </button>
+                      <button
+                        onClick={() => {
+                          setUserRole('crew');
+                          localStorage.setItem('mapika_user_role', 'crew');
+                          setActiveTab('map');
+                        }}
+                        className="flex-1 py-3 rounded-lg font-medium bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors"
+                      >
+                        クルー
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* ホスト用: 統計情報 */}
                 {userRole === 'host' && (
                   <div className="bg-white rounded-xl p-4 shadow-sm">
@@ -3233,13 +3390,13 @@ export function UnifiedApp() {
                       </div>
                       <div className="text-center p-3 bg-blue-50 rounded-lg">
                         <p className="text-2xl font-bold text-blue-600">
-                          {allTasks.filter(t => t.status === 'completed').length}
+                          {publishedTasks.filter(t => t.status === 'completed').length}
                         </p>
                         <p className="text-xs text-gray-500">完了タスク</p>
                       </div>
                       <div className="text-center p-3 bg-orange-50 rounded-lg">
                         <p className="text-2xl font-bold text-orange-600">
-                          {allTasks.filter(t => ['open', 'matched', 'in_progress'].includes(t.status)).length}
+                          {publishedTasks.filter(t => ['open', 'matched', 'in_progress'].includes(t.status)).length}
                         </p>
                         <p className="text-xs text-gray-500">進行中</p>
                       </div>
@@ -3257,7 +3414,12 @@ export function UnifiedApp() {
                         <p className="text-xs text-gray-500">完了タスク</p>
                       </div>
                       <div className="text-center p-3 bg-yellow-50 rounded-lg">
-                        <p className="text-2xl font-bold text-yellow-600">⭐ 4.8</p>
+                        <p className="text-2xl font-bold text-yellow-600 flex items-center justify-center gap-1">
+                          <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+                            <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+                          </svg>
+                          4.8
+                        </p>
                         <p className="text-xs text-gray-500">評価</p>
                       </div>
                     </div>
@@ -3286,8 +3448,8 @@ export function UnifiedApp() {
                       className="w-full p-3 text-left text-gray-700 hover:bg-gray-50 rounded-lg flex items-center justify-between"
                     >
                       <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ backgroundColor: `${BRAND_GREEN}20` }}>
-                          <span className="text-lg">🗺️</span>
+                        <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ backgroundColor: `${BRAND_GREEN}15` }}>
+                          <img src="/mapika.svg" alt="Mapika" className="w-5 h-5" />
                         </div>
                         <span>マピカ（Mapika）とは</span>
                       </div>
@@ -3315,9 +3477,29 @@ export function UnifiedApp() {
                       <button
                         onClick={async () => {
                           if (stripeAccountId) {
-                            alert('Stripe設定は完了しています。');
+                            // 既に設定済みの場合、Stripeダッシュボードへ
+                            try {
+                              const { createStripeAccountLink } = await import('@/lib/functions');
+                              const linkResult = await createStripeAccountLink(
+                                stripeAccountId,
+                                `${window.location.origin}/?stripe_return=true`,
+                                `${window.location.origin}/?stripe_refresh=true`
+                              );
+                              window.location.href = linkResult.url;
+                            } catch (error) {
+                              console.error('Stripe dashboard error:', error);
+                              alert('Stripeダッシュボードを開けませんでした');
+                            }
                           } else {
-                            if (!profile?.userId) return;
+                            if (!profile?.userId) {
+                              alert('ログインが必要です');
+                              return;
+                            }
+                            // ローディング表示
+                            const btn = document.getElementById('stripe-setup-btn');
+                            if (btn) {
+                              btn.innerHTML = '<span class="flex items-center gap-2"><svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>準備中...</span>';
+                            }
                             try {
                               const { createStripeAccount, createStripeAccountLink } = await import('@/lib/functions');
                               const accountResult = await createStripeAccount(
@@ -3332,10 +3514,14 @@ export function UnifiedApp() {
                               window.location.href = linkResult.url;
                             } catch (error) {
                               console.error('Stripe setup error:', error);
-                              alert('Stripe設定の開始に失敗しました。');
+                              alert('Stripe設定の開始に失敗しました。しばらく待ってから再試行してください。');
+                              if (btn) {
+                                btn.innerHTML = '報酬受取設定';
+                              }
                             }
                           }
                         }}
+                        id="stripe-setup-btn"
                         className="w-full p-3 text-left text-gray-700 hover:bg-gray-50 rounded-lg flex items-center justify-between"
                       >
                         <div className="flex items-center gap-3">
@@ -3349,7 +3535,7 @@ export function UnifiedApp() {
                             {stripeAccountId ? (
                               <p className="text-xs text-emerald-600">✓ 設定済み</p>
                             ) : (
-                              <p className="text-xs text-orange-600">未設定</p>
+                              <p className="text-xs text-orange-600">未設定（タップして設定）</p>
                             )}
                           </div>
                         </div>
@@ -3358,6 +3544,101 @@ export function UnifiedApp() {
                     )}
                   </div>
                 </div>
+
+                {/* ホスト用: 紹介QRコード */}
+                {userRole === 'host' && (
+                  <div className="bg-white rounded-xl p-4 shadow-sm">
+                    <h3 className="font-medium text-gray-800 mb-3">紹介用QRコード</h3>
+                    <p className="text-sm text-gray-500 mb-4">QRコードを共有して、マピカを広めましょう</p>
+
+                    {/* タブ切り替え */}
+                    <div className="flex gap-2 mb-4">
+                      <button
+                        onClick={() => setQrCodeType('host')}
+                        className={`flex-1 py-2 px-3 rounded-lg text-sm font-medium transition-colors ${
+                          qrCodeType === 'host'
+                            ? 'text-white'
+                            : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                        }`}
+                        style={qrCodeType === 'host' ? { backgroundColor: BRAND_GREEN } : undefined}
+                      >
+                        ホスト向け
+                      </button>
+                      <button
+                        onClick={() => setQrCodeType('crew')}
+                        className={`flex-1 py-2 px-3 rounded-lg text-sm font-medium transition-colors ${
+                          qrCodeType === 'crew'
+                            ? 'bg-blue-500 text-white'
+                            : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                        }`}
+                      >
+                        クルー向け
+                      </button>
+                    </div>
+
+                    {/* QRコード表示 */}
+                    <div className="flex flex-col items-center">
+                      <div className="bg-white p-4 rounded-xl border-2 border-gray-100 shadow-sm">
+                        <QRCodeSVG
+                          id={`qr-${qrCodeType}`}
+                          value={`https://mapika.jp/${qrCodeType}`}
+                          size={160}
+                          level="M"
+                          includeMargin={false}
+                        />
+                      </div>
+                      <p className="mt-3 text-sm font-medium text-gray-700">
+                        {qrCodeType === 'host' ? 'ホスト仲間に紹介' : 'クルーに使ってもらう'}
+                      </p>
+                      <p className="text-xs text-gray-400 font-mono mt-1">
+                        mapika.jp/{qrCodeType}
+                      </p>
+                    </div>
+
+                    {/* アクションボタン */}
+                    <div className="mt-4 space-y-2">
+                      <button
+                        onClick={async () => {
+                          const url = `https://mapika.jp/${qrCodeType}`;
+                          try {
+                            await navigator.clipboard.writeText(url);
+                            alert('URLをコピーしました');
+                          } catch {
+                            const textarea = document.createElement('textarea');
+                            textarea.value = url;
+                            document.body.appendChild(textarea);
+                            textarea.select();
+                            document.execCommand('copy');
+                            document.body.removeChild(textarea);
+                            alert('URLをコピーしました');
+                          }
+                        }}
+                        className="w-full py-2.5 bg-gray-100 text-gray-700 rounded-lg font-medium flex items-center justify-center gap-2 hover:bg-gray-200 transition-colors"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                        </svg>
+                        URLをコピー
+                      </button>
+                      <button
+                        onClick={() => {
+                          const url = `https://mapika.jp/${qrCodeType}`;
+                          const message = qrCodeType === 'host'
+                            ? `民泊オーナー向け清掃マッチングアプリ「マピカ」を使ってみてください！\n${url}`
+                            : `民泊清掃のお仕事探しは「マピカ」で！\n${url}`;
+                          const lineShareUrl = `https://line.me/R/share?text=${encodeURIComponent(message)}`;
+                          window.open(lineShareUrl, '_blank');
+                        }}
+                        className="w-full py-2.5 bg-[#06C755] text-white rounded-lg font-medium flex items-center justify-center gap-2 hover:bg-[#05B04C] transition-colors"
+                      >
+                        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M19.365 9.863c.349 0 .63.285.63.631 0 .345-.281.63-.63.63H17.61v1.125h1.755c.349 0 .63.283.63.63 0 .344-.281.629-.63.629h-2.386c-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.627-.63h2.386c.349 0 .63.285.63.63 0 .349-.281.63-.63.63H17.61v1.125h1.755zm-3.855 3.016c0 .27-.174.51-.432.596-.064.021-.133.031-.199.031-.211 0-.391-.09-.51-.25l-2.443-3.317v2.94c0 .344-.279.629-.631.629-.346 0-.626-.285-.626-.629V8.108c0-.27.173-.51.43-.595.06-.023.136-.033.194-.033.195 0 .375.105.495.254l2.462 3.33V8.108c0-.345.282-.63.63-.63.345 0 .63.285.63.63v4.771zm-5.741 0c0 .344-.282.629-.631.629-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.627-.63.349 0 .631.285.631.63v4.771zm-2.466.629H4.917c-.345 0-.63-.285-.63-.629V8.108c0-.345.285-.63.63-.63.348 0 .63.285.63.63v4.141h1.756c.348 0 .629.283.629.63 0 .344-.282.629-.629.629M24 10.314C24 4.943 18.615.572 12 .572S0 4.943 0 10.314c0 4.811 4.27 8.842 10.035 9.608.391.082.923.258 1.058.59.12.301.079.766.038 1.08l-.164 1.02c-.045.301-.24 1.186 1.049.645 1.291-.539 6.916-4.078 9.436-6.975C23.176 14.393 24 12.458 24 10.314"/>
+                        </svg>
+                        LINEで共有する
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* クルー用: クレジット残高 */}
                 {userRole === 'crew' && profile?.userId && (
@@ -3370,30 +3651,6 @@ export function UnifiedApp() {
                     crewId={profile.userId}
                     displayName={profile.displayName}
                   />
-                )}
-
-                {/* 役割切り替え（ホストのみ） */}
-                {userRole === 'host' && (
-                  <div className="bg-white rounded-xl p-4 shadow-sm">
-                    <h3 className="font-medium text-gray-800 mb-3">役割を切り替え</h3>
-                    <div className="flex gap-2">
-                      <button
-                        className="flex-1 py-3 rounded-lg font-medium bg-emerald-500 text-white"
-                      >
-                        ホスト
-                      </button>
-                      <button
-                        onClick={() => {
-                          setUserRole('crew');
-                          localStorage.setItem('mapika_user_role', 'crew');
-                          setActiveTab('map');
-                        }}
-                        className="flex-1 py-3 rounded-lg font-medium bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors"
-                      >
-                        クルー
-                      </button>
-                    </div>
-                  </div>
                 )}
 
                 {/* ログアウト */}
@@ -3416,7 +3673,7 @@ export function UnifiedApp() {
                 </p>
                 <button
                   onClick={handleLogin}
-                  className="flex items-center justify-center gap-3 px-8 py-4 bg-[#00B900] text-white font-bold rounded-xl text-lg shadow-lg"
+                  className="mx-auto flex items-center justify-center gap-3 px-8 py-4 bg-[#00B900] text-white font-bold rounded-xl text-lg shadow-lg"
                 >
                   <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
                     <path d="M19.365 9.863c.349 0 .63.285.63.631 0 .345-.281.63-.63.63H17.61v1.125h1.755c.349 0 .63.283.63.63 0 .344-.281.629-.63.629h-2.386c-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.627-.63h2.386c.349 0 .63.285.63.63 0 .349-.281.63-.63.63H17.61v1.125h1.755zm-3.855 3.016c0 .27-.174.51-.432.596-.064.021-.133.031-.199.031-.211 0-.391-.09-.51-.25l-2.443-3.317v2.94c0 .344-.279.629-.631.629-.346 0-.626-.285-.626-.629V8.108c0-.27.173-.51.43-.595.06-.023.136-.033.194-.033.195 0 .375.104.495.254l2.462 3.33V8.108c0-.345.282-.63.63-.63.345 0 .63.285.63.63v4.771zm-5.741 0c0 .344-.282.629-.631.629-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.627-.63.349 0 .631.285.631.63v4.771zm-2.466.629H4.917c-.345 0-.63-.285-.63-.629V8.108c0-.345.285-.63.63-.63.348 0 .63.285.63.63v4.141h1.756c.348 0 .629.283.629.63 0 .344-.281.629-.629.629M24 10.314C24 4.943 18.615.572 12 .572S0 4.943 0 10.314c0 4.811 4.27 8.842 10.035 9.608.391.082.923.258 1.058.59.12.301.079.766.038 1.08l-.164 1.02c-.045.301-.24 1.186 1.049.645 1.291-.539 6.916-4.078 9.436-6.975C23.176 14.393 24 12.458 24 10.314"/>
@@ -3442,11 +3699,11 @@ export function UnifiedApp() {
           }}
         >
           {userRole === 'host' ? (
-            /* ホスト用ナビ（5タブ: カレンダー、スケジュール、マップ、物件、マイページ） */
+            /* ホスト用ナビ（6タブ: カレンダー、スケジュール、マップ、物件、チャット、マイページ） */
             <>
               <button
                 onClick={() => setActiveTab('calendar')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all ${
                   activeTab === 'calendar' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'calendar' ? BRAND_GREEN : '#6B7280' }}
@@ -3456,7 +3713,7 @@ export function UnifiedApp() {
               </button>
               <button
                 onClick={() => setActiveTab('schedule')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all ${
                   activeTab === 'schedule' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'schedule' ? BRAND_GREEN : '#6B7280' }}
@@ -3466,7 +3723,7 @@ export function UnifiedApp() {
               </button>
               <button
                 onClick={() => setActiveTab('map')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all ${
                   activeTab === 'map' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'map' ? BRAND_GREEN : '#6B7280' }}
@@ -3476,7 +3733,7 @@ export function UnifiedApp() {
               </button>
               <button
                 onClick={() => setActiveTab('properties')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all ${
                   activeTab === 'properties' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'properties' ? BRAND_GREEN : '#6B7280' }}
@@ -3486,7 +3743,7 @@ export function UnifiedApp() {
               </button>
               <button
                 onClick={() => setActiveTab('chat')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all relative ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all relative ${
                   activeTab === 'chat' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'chat' ? BRAND_GREEN : '#6B7280' }}
@@ -3496,7 +3753,7 @@ export function UnifiedApp() {
               </button>
               <button
                 onClick={() => setActiveTab('mypage')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all ${
                   activeTab === 'mypage' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'mypage' ? BRAND_GREEN : '#6B7280' }}
@@ -3510,7 +3767,7 @@ export function UnifiedApp() {
             <>
               <button
                 onClick={() => setActiveTab('map')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all ${
                   activeTab === 'map' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'map' ? BRAND_GREEN : '#6B7280' }}
@@ -3520,7 +3777,7 @@ export function UnifiedApp() {
               </button>
               <button
                 onClick={() => setActiveTab('list')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all ${
                   activeTab === 'list' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'list' ? BRAND_GREEN : '#6B7280' }}
@@ -3530,7 +3787,7 @@ export function UnifiedApp() {
               </button>
               <button
                 onClick={() => setActiveTab('in_progress')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all ${
                   activeTab === 'in_progress' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'in_progress' ? BRAND_GREEN : '#6B7280' }}
@@ -3540,7 +3797,7 @@ export function UnifiedApp() {
               </button>
               <button
                 onClick={() => setActiveTab('completed')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all ${
                   activeTab === 'completed' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'completed' ? BRAND_GREEN : '#6B7280' }}
@@ -3550,7 +3807,7 @@ export function UnifiedApp() {
               </button>
               <button
                 onClick={() => setActiveTab('chat')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all relative ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all relative ${
                   activeTab === 'chat' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'chat' ? BRAND_GREEN : '#6B7280' }}
@@ -3560,7 +3817,7 @@ export function UnifiedApp() {
               </button>
               <button
                 onClick={() => setActiveTab('mypage')}
-                className={`flex flex-col items-center py-2 px-3 rounded-full transition-all ${
+                className={`flex-1 flex flex-col items-center py-2 rounded-full transition-all ${
                   activeTab === 'mypage' ? 'bg-white shadow-sm' : ''
                 }`}
                 style={{ color: activeTab === 'mypage' ? BRAND_GREEN : '#6B7280' }}
@@ -3630,9 +3887,13 @@ export function UnifiedApp() {
             ? () => {
                 setIsDrawerOpen(false);
                 setActiveTab('map');
-                // Center map on property
+                // Center map on property location
                 if (selectedTask.geo) {
-                  // Map will automatically center based on task location
+                  const lat = selectedTask.geo.lat ?? (selectedTask.geo as any).latitude;
+                  const lng = selectedTask.geo.lng ?? (selectedTask.geo as any).longitude;
+                  if (lat && lng) {
+                    setUserLocation({ lat, lng });
+                  }
                 }
               }
             : undefined
@@ -3641,15 +3902,36 @@ export function UnifiedApp() {
         cleaningPhotos={cleaningPhotos}
         aiAnalysis={aiAnalysis}
         issueReports={issueReports}
+        reportOnly={isReportOnlyMode}
+        onOpenChat={(_taskId) => {
+          setIsDrawerOpen(false);
+          setActiveTab('chat');
+          // TODO: Set selected chat thread based on taskId
+        }}
+        onDelete={async (taskId) => {
+          try {
+            await deleteDoc(doc(db, 'tasks', taskId));
+            setSelectedTask(null);
+            setIsDrawerOpen(false);
+          } catch (error) {
+            console.error('Delete task failed:', error);
+            throw error;
+          }
+        }}
       />
 
-      {/* Task Workflow */}
+      {/* Task Workflow - 全タブでオーバーレイ表示（進捗が失われないように） */}
       {workflowTask && (
         <TaskWorkflow
           task={workflowTask}
           crewId={profile?.userId || ''}
-          propertyName={`物件 ${workflowTask.propertyId}`}
-          onClose={() => setWorkflowTask(null)}
+          propertyName={workflowTask.propertyName || '物件名未設定'}
+          propertyPhotoUrl={workflowTask.photoUrl}
+          existingIssueCount={workflowIssueCount}
+          onClose={() => {
+            setWorkflowTask(null);
+            setWorkflowIssueCount(0);
+          }}
           onComplete={handleCleaningComplete}
         />
       )}
@@ -3746,14 +4028,9 @@ export function UnifiedApp() {
               )}
 
               <div className="p-4 space-y-4">
-                {/* 物件名・ステータス */}
+                {/* 物件名 */}
                 <div>
-                  <div className="flex items-start justify-between">
-                    <h3 className="text-xl font-bold text-gray-800">{selectedProperty.name}</h3>
-                    <span className={`px-2 py-1 rounded-full text-xs font-medium ${PROPERTY_STATUS_CONFIG[selectedProperty.status].bgColor} ${PROPERTY_STATUS_CONFIG[selectedProperty.status].color} border ${PROPERTY_STATUS_CONFIG[selectedProperty.status].borderColor} flex items-center gap-1`}>
-                      <StatusIcon type={PROPERTY_STATUS_CONFIG[selectedProperty.status].iconType} className="w-3 h-3" /> {PROPERTY_STATUS_CONFIG[selectedProperty.status].label}
-                    </span>
-                  </div>
+                  <h3 className="text-xl font-bold text-gray-800">{selectedProperty.name}</h3>
                   <p className="text-sm text-gray-500 mt-1 flex items-center gap-1">
                     <StatusIcon type="location" className="w-4 h-4" /> {selectedProperty.address}
                   </p>
@@ -3802,80 +4079,475 @@ export function UnifiedApp() {
                   </div>
                 </div>
 
-                {/* iCal連携設定 */}
-                <div className="bg-blue-50 rounded-xl p-4 border border-blue-200">
-                  <div className="flex items-center gap-2 mb-3">
-                    <svg className="w-5 h-5 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/>
-                    </svg>
-                    <p className="text-sm font-bold text-blue-800">iCal連携</p>
+                {/* iCal連携設定（複数ソース対応） */}
+                <div className="bg-emerald-50 rounded-xl p-4 border border-emerald-200">
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center gap-2">
+                      <svg className="w-5 h-5 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/>
+                      </svg>
+                      <p className="text-sm font-bold text-emerald-800">iCal連携</p>
+                    </div>
+                    <button
+                      id="ical-sync-btn"
+                      onClick={async () => {
+                        if (!navigator.onLine) {
+                          alert('オフラインです。インターネット接続を確認してください。');
+                          return;
+                        }
+                        const hasSources = (selectedProperty as any).icalUrl || (selectedProperty as any).icalSources?.length > 0;
+                        if (!hasSources) {
+                          alert('先にiCal URLを追加してください');
+                          return;
+                        }
+
+                        const syncBtn = document.getElementById('ical-sync-btn') as HTMLButtonElement;
+                        syncBtn.disabled = true;
+                        syncBtn.innerHTML = '<span class="animate-spin inline-block w-3 h-3 border-2 border-white border-t-transparent rounded-full mr-1"></span>準備中...';
+
+                        // 進捗をリアルタイムで表示
+                        const { doc, onSnapshot } = await import('firebase/firestore');
+                        const progressRef = doc(db, 'syncProgress', selectedProperty.id);
+                        const unsubscribe = onSnapshot(progressRef, (snapshot) => {
+                          if (snapshot.exists()) {
+                            const data = snapshot.data();
+                            if (data.status === 'processing' && data.totalEvents > 0) {
+                              syncBtn.innerHTML = `<span class="animate-spin inline-block w-3 h-3 border-2 border-white border-t-transparent rounded-full mr-1"></span>${data.currentEvent || 0}/${data.totalEvents}`;
+                            } else if (data.status === 'completed') {
+                              syncBtn.innerHTML = `✓ ${data.totalSynced || 0}件`;
+                            }
+                          }
+                        });
+
+                        try {
+                          const { manualSyncIcal } = await import('@/lib/functions');
+                          const result = await manualSyncIcal(selectedProperty.id);
+                          unsubscribe();
+                          syncBtn.innerHTML = `✓ ${result.syncedCount}件`;
+                          // 完了モーダルを表示
+                          if (result.syncedCount > 0) {
+                            setSyncCompleteModal({ show: true, count: result.syncedCount });
+                          }
+                          setTimeout(() => {
+                            syncBtn.innerHTML = '<svg class="w-3.5 h-3.5 inline mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>同期';
+                          }, 2500);
+                        } catch (error: any) {
+                          console.error('iCal sync failed:', error);
+                          unsubscribe();
+                          // タイムアウトでも部分的に成功している可能性があるので完了モーダルを表示
+                          if (error?.message?.includes('deadline-exceeded')) {
+                            setSyncCompleteModal({ show: true, count: -1 }); // -1 = 部分的成功
+                          }
+                          syncBtn.textContent = '完了';
+                          setTimeout(() => {
+                            syncBtn.innerHTML = '<svg class="w-3.5 h-3.5 inline mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>同期';
+                          }, 2000);
+                        } finally {
+                          syncBtn.disabled = false;
+                        }
+                      }}
+                      className="px-3 py-1.5 text-white text-xs font-medium rounded-lg hover:opacity-90 transition-colors flex items-center gap-1 disabled:opacity-70"
+                      style={{ backgroundColor: BRAND_GREEN }}
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                      </svg>
+                      同期
+                    </button>
                   </div>
 
-                  {/* iCal URLがある場合 */}
-                  {(selectedProperty as any).icalUrl ? (
-                    <div className="space-y-3">
-                      <div className="text-xs text-blue-700 bg-blue-100 rounded-lg p-2 break-all">
-                        {(selectedProperty as any).icalUrl}
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <p className="text-xs text-blue-600">
-                          最終同期: {(selectedProperty as any).lastSynced || '未同期'}
+                  <p className="text-xs text-emerald-600 mb-3">
+                    Airbnb、Booking.com等のiCalを複数登録して予約を統合管理できます
+                  </p>
+
+                  {/* 既存のiCalソース一覧 */}
+                  {(() => {
+                    const sources = (selectedProperty as any).icalSources || [];
+                    const legacyUrl = (selectedProperty as any).icalUrl;
+                    const allSources = sources.length > 0 ? sources : (legacyUrl ? [{ url: legacyUrl, source: 'airbnb' }] : []);
+
+                    return allSources.length > 0 ? (
+                      <div className="space-y-2 mb-3">
+                        {allSources.map((src: { url: string; source: string }, idx: number) => (
+                          <div key={idx} className="bg-white rounded-lg p-2 border border-emerald-200">
+                            <div className="flex items-center justify-between mb-1">
+                              <span className={`text-xs font-medium px-2 py-0.5 rounded ${
+                                src.source === 'airbnb' ? 'bg-red-100 text-red-700' :
+                                src.source === 'booking' ? 'bg-blue-100 text-blue-700' :
+                                src.source === 'vrbo' ? 'bg-purple-100 text-purple-700' :
+                                'bg-gray-100 text-gray-700'
+                              }`}>
+                                {src.source === 'airbnb' ? 'Airbnb' :
+                                 src.source === 'booking' ? 'Booking.com' :
+                                 src.source === 'vrbo' ? 'VRBO' : 'Other'}
+                              </span>
+                              <button
+                                onClick={async () => {
+                                  if (!navigator.onLine) {
+                                    alert('オフラインです。インターネット接続を確認してください。');
+                                    return;
+                                  }
+                                  if (!confirm('このカレンダーを削除しますか？')) return;
+                                  try {
+                                    const newSources = allSources.filter((_: any, i: number) => i !== idx);
+                                    const { setDoc, doc } = await import('firebase/firestore');
+                                    await setDoc(doc(db, 'registeredProperties', selectedProperty.id), {
+                                      icalSources: newSources,
+                                      icalUrl: newSources[0]?.url || null,
+                                      updatedAt: new Date(),
+                                    }, { merge: true });
+
+                                    // ローカル状態も即時更新
+                                    setSelectedProperty({
+                                      ...selectedProperty,
+                                      icalSources: newSources,
+                                      icalUrl: newSources[0]?.url || null,
+                                    } as any);
+                                  } catch (error) {
+                                    console.error('Failed to delete iCal:', error);
+                                    alert('削除に失敗しました');
+                                  }
+                                }}
+                                className="text-red-500 hover:text-red-700 p-1"
+                              >
+                                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                  <path d="M6 18L18 6M6 6l12 12"/>
+                                </svg>
+                              </button>
+                            </div>
+                            <p className="text-xs text-gray-600 break-all">{src.url}</p>
+                          </div>
+                        ))}
+                        <p className="text-xs text-emerald-600">
+                          最終同期: {(selectedProperty as any).icalLastSynced?.toDate?.()?.toLocaleString('ja-JP') || (selectedProperty as any).lastSynced || '未同期'}
                         </p>
-                        <button
-                          onClick={async () => {
-                            try {
-                              const { manualSyncIcal } = await import('@/lib/functions');
-                              const result = await manualSyncIcal(selectedProperty.id);
-                              alert(`同期完了: ${result.syncedCount}件の予約を取得しました`);
-                            } catch (error) {
-                              console.error('iCal sync failed:', error);
-                              alert('同期に失敗しました');
-                            }
-                          }}
-                          className="px-3 py-1.5 bg-blue-600 text-white text-xs font-medium rounded-lg hover:bg-blue-700 transition-colors flex items-center gap-1"
-                        >
-                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                            <path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-                          </svg>
-                          今すぐ同期
-                        </button>
                       </div>
+                    ) : null;
+                  })()}
+
+                  {/* 新しいiCal追加フォーム */}
+                  <div className="bg-white rounded-lg p-3 border border-dashed border-emerald-300">
+                    <p className="text-xs text-emerald-700 mb-2 font-medium">カレンダーを追加</p>
+                    <div className="flex gap-2 mb-2">
+                      <select
+                        id="ical-source-select"
+                        className="px-2 py-1.5 border border-emerald-200 rounded-lg text-xs bg-white"
+                        defaultValue="airbnb"
+                      >
+                        <option value="airbnb">Airbnb</option>
+                        <option value="booking">Booking.com</option>
+                        <option value="vrbo">VRBO</option>
+                        <option value="other">その他</option>
+                      </select>
                     </div>
-                  ) : (
-                    <div className="space-y-3">
-                      <p className="text-xs text-blue-700">
-                        iCal URLを設定すると、予約情報を自動取得し、清掃タスクを自動生成できます。
-                      </p>
+                    <div className="flex gap-2">
                       <input
+                        id="ical-url-input"
                         type="text"
-                        placeholder="https://www.airbnb.com/calendar/ical/xxxxx.ics"
-                        className="w-full px-3 py-2 border border-blue-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        onKeyDown={async (e) => {
-                          if (e.key === 'Enter') {
-                            const input = e.target as HTMLInputElement;
-                            const url = input.value.trim();
-                            if (!url) return;
+                        placeholder="iCal URLを貼り付け"
+                        className="flex-1 px-3 py-2 border border-emerald-200 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                      <button
+                        id="ical-add-btn"
+                        onClick={async () => {
+                          if (!navigator.onLine) {
+                            alert('オフラインです。インターネット接続を確認してください。');
+                            return;
+                          }
+                          const urlInput = document.getElementById('ical-url-input') as HTMLInputElement;
+                          const sourceSelect = document.getElementById('ical-source-select') as HTMLSelectElement;
+                          const addBtn = document.getElementById('ical-add-btn') as HTMLButtonElement;
+                          const url = urlInput?.value?.trim();
+                          const source = sourceSelect?.value || 'airbnb';
+
+                          if (!url) {
+                            alert('URLを入力してください');
+                            return;
+                          }
+
+                          // ローディング状態
+                          const originalText = addBtn.textContent;
+                          addBtn.textContent = '同期中... 0件';
+                          addBtn.disabled = true;
+
+                          // リアルタイムで件数を表示するリスナー
+                          const { collection, query, where, onSnapshot } = await import('firebase/firestore');
+                          let currentCount = 0;
+                          const unsubscribe = onSnapshot(
+                            query(collection(db, 'reservations'), where('propertyId', '==', selectedProperty.id)),
+                            (snapshot) => {
+                              const newCount = snapshot.size;
+                              if (newCount !== currentCount) {
+                                currentCount = newCount;
+                                addBtn.textContent = `同期中... ${currentCount}件`;
+                              }
+                            }
+                          );
+
+                          try {
+                            const existingSources = (selectedProperty as any).icalSources || [];
+                            const legacyUrl = (selectedProperty as any).icalUrl;
+                            let newSources = [...existingSources];
+
+                            // 後方互換: 古いicalUrlがあってicalSourcesがない場合
+                            if (legacyUrl && existingSources.length === 0) {
+                              newSources = [{ url: legacyUrl, source: 'airbnb' }];
+                            }
+
+                            // 新しいソースを追加
+                            newSources.push({ url, source });
+
+                            const { setDoc, doc } = await import('firebase/firestore');
+                            await setDoc(doc(db, 'registeredProperties', selectedProperty.id), {
+                              icalSources: newSources,
+                              icalUrl: newSources[0]?.url || url,
+                              updatedAt: new Date(),
+                            }, { merge: true });
+
+                            // フィールドをクリア（次の入力準備）
+                            urlInput.value = '';
+
+                            // 自動同期を実行
                             try {
-                              const { setDoc, doc } = await import('firebase/firestore');
-                              await setDoc(doc(db, 'registeredProperties', selectedProperty.id), {
-                                icalUrl: url,
-                                updatedAt: new Date(),
-                              }, { merge: true });
-                              alert('iCal URLを保存しました');
-                              // 同期実行
                               const { manualSyncIcal } = await import('@/lib/functions');
                               const result = await manualSyncIcal(selectedProperty.id);
-                              alert(`同期完了: ${result.syncedCount}件の予約を取得しました`);
-                            } catch (error) {
-                              console.error('Failed to save iCal URL:', error);
-                              alert('保存に失敗しました');
+                              unsubscribe(); // リスナー解除
+                              addBtn.textContent = `✓ ${result.syncedCount}件完了!`;
+                              setTimeout(() => { addBtn.textContent = originalText; }, 2500);
+                            } catch (syncError) {
+                              console.error('Auto sync failed:', syncError);
+                              unsubscribe();
+                              addBtn.textContent = '追加完了';
+                              setTimeout(() => { addBtn.textContent = originalText; }, 2000);
                             }
+                          } catch (error) {
+                            console.error('Failed to add iCal:', error);
+                            unsubscribe();
+                            alert('追加に失敗しました');
+                            addBtn.textContent = originalText;
+                          } finally {
+                            addBtn.disabled = false;
+                          }
+                        }}
+                        className="px-3 py-2 text-white text-xs font-medium rounded-lg hover:opacity-90 transition-colors disabled:opacity-50"
+                        style={{ backgroundColor: BRAND_GREEN }}
+                      >
+                        追加
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 完全自動化モード設定 */}
+                <div className={`rounded-xl p-4 border-2 transition-all ${
+                  (selectedProperty as any).settings?.autoPublishTasks
+                    ? 'bg-emerald-50 border-emerald-400'
+                    : 'bg-gray-50 border-gray-200'
+                }`}>
+                  <div className="flex items-start gap-3">
+                    <label className="relative inline-flex items-center cursor-pointer mt-0.5">
+                      <input
+                        type="checkbox"
+                        checked={(selectedProperty as any).settings?.autoPublishTasks ?? false}
+                        onChange={async (e) => {
+                          const newValue = e.target.checked;
+                          try {
+                            const { setDoc, doc } = await import('firebase/firestore');
+                            await setDoc(doc(db, 'registeredProperties', selectedProperty.id), {
+                              settings: {
+                                ...((selectedProperty as any).settings || {}),
+                                autoPublishTasks: newValue,
+                              },
+                              updatedAt: new Date(),
+                            }, { merge: true });
+
+                            // ローカル状態を更新
+                            setSelectedProperty({
+                              ...selectedProperty,
+                              settings: {
+                                ...((selectedProperty as any).settings || {}),
+                                autoPublishTasks: newValue,
+                              },
+                            } as any);
+
+                            // propertiesリストも更新
+                            setProperties(prev => prev.map(p =>
+                              p.id === selectedProperty.id
+                                ? { ...p, settings: { ...(p as any).settings, autoPublishTasks: newValue } }
+                                : p
+                            ));
+                          } catch (error) {
+                            console.error('Failed to update auto-publish setting:', error);
+                            alert('設定の保存に失敗しました');
+                          }
+                        }}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-gray-300 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-emerald-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
+                    </label>
+                    <div className="flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-gray-800">完全自動化モード</span>
+                        {(selectedProperty as any).settings?.autoPublishTasks && (
+                          <span className="px-2 py-0.5 bg-emerald-500 text-white text-xs font-bold rounded-full">ON</span>
+                        )}
+                      </div>
+                      <p className="text-xs text-gray-600 mt-1">
+                        {(selectedProperty as any).settings?.autoPublishTasks
+                          ? '予約検出 → タスク作成 → クルー募集まで全自動で行います'
+                          : 'ONにすると、iCal同期時に自動でクルー募集まで行います'}
+                      </p>
+                      {(selectedProperty as any).settings?.autoPublishTasks && (
+                        <div className="mt-2 p-2 bg-emerald-100 rounded-lg">
+                          <p className="text-xs text-emerald-700 flex items-center gap-1">
+                            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                            </svg>
+                            チェックアウト検出時、自動で清掃募集が開始されます
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 清掃開始時刻オフセット設定 */}
+                <div className="bg-white rounded-xl border border-gray-200 p-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <svg className="w-5 h-5 text-gray-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                      </svg>
+                      <span className="font-medium text-gray-800">清掃開始タイミング</span>
+                    </div>
+                    <select
+                      value={(selectedProperty as any).settings?.cleaningStartOffsetMinutes ?? 0}
+                      onChange={async (e) => {
+                        const newValue = parseInt(e.target.value, 10);
+                        try {
+                          const { setDoc, doc } = await import('firebase/firestore');
+                          await setDoc(doc(db, 'registeredProperties', selectedProperty.id), {
+                            settings: {
+                              ...((selectedProperty as any).settings || {}),
+                              cleaningStartOffsetMinutes: newValue,
+                            },
+                            updatedAt: new Date(),
+                          }, { merge: true });
+
+                          // ローカル状態を更新
+                          setSelectedProperty({
+                            ...selectedProperty,
+                            settings: {
+                              ...((selectedProperty as any).settings || {}),
+                              cleaningStartOffsetMinutes: newValue,
+                            },
+                          } as any);
+
+                          // propertiesリストも更新
+                          setProperties(prev => prev.map(p =>
+                            p.id === selectedProperty.id
+                              ? { ...p, settings: { ...(p as any).settings, cleaningStartOffsetMinutes: newValue } }
+                              : p
+                          ));
+                        } catch (error) {
+                          console.error('Failed to update cleaning start offset:', error);
+                          alert('設定の保存に失敗しました');
+                        }
+                      }}
+                      className="px-3 py-2 border border-gray-300 rounded-lg text-sm font-medium bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    >
+                      {[0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120].map((minutes) => (
+                        <option key={minutes} value={minutes}>
+                          {minutes === 0 ? 'C/O時刻と同時' : `C/O後 ${minutes}分`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="text-xs text-gray-500 mt-2">
+                    チェックアウト時刻から何分後に清掃開始とするか設定します。タスク作成時に自動で清掃開始時刻が計算されます。
+                  </p>
+                </div>
+
+                {/* 清掃チェックリスト設定 */}
+                <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+                  <button
+                    onClick={() => {
+                      const currentExpanded = (selectedProperty as any)._checklistExpanded;
+                      setSelectedProperty({
+                        ...selectedProperty,
+                        _checklistExpanded: !currentExpanded,
+                      } as any);
+                    }}
+                    className="w-full px-4 py-3 flex items-center justify-between hover:bg-gray-50 transition-colors"
+                  >
+                    <div className="flex items-center gap-2">
+                      <svg className="w-5 h-5 text-gray-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+                      </svg>
+                      <span className="font-medium text-gray-800">清掃チェックリスト</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-gray-500">
+                        {(() => {
+                          const checklist = (selectedProperty as any).settings?.cleaningChecklist;
+                          if (!checklist) return 'デフォルト';
+                          const total = Object.values(checklist).flat().filter((item: any) => item?.enabled).length;
+                          return `${total}項目`;
+                        })()}
+                      </span>
+                      <svg
+                        className={`w-4 h-4 text-gray-400 transition-transform ${(selectedProperty as any)._checklistExpanded ? 'rotate-180' : ''}`}
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                      >
+                        <path d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </div>
+                  </button>
+
+                  {(selectedProperty as any)._checklistExpanded && (
+                    <div className="px-4 pb-4 border-t border-gray-100">
+                      <p className="text-xs text-gray-500 py-3">
+                        クルーが清掃時に確認する項目をカスタマイズできます。タスク作成時にこの設定が適用されます。
+                      </p>
+                      <CleaningChecklistEditor
+                        checklist={initializeChecklist((selectedProperty as any).settings?.cleaningChecklist)}
+                        onChange={async (newChecklist) => {
+                          try {
+                            // Firestoreに保存 (settings.cleaningChecklistに保存してタスク作成時に継承)
+                            const { setDoc, doc } = await import('firebase/firestore');
+                            await setDoc(doc(db, 'registeredProperties', selectedProperty.id), {
+                              settings: {
+                                ...((selectedProperty as any).settings || {}),
+                                cleaningChecklist: newChecklist,
+                              },
+                              updatedAt: new Date(),
+                            }, { merge: true });
+
+                            // ローカル状態を更新
+                            setSelectedProperty({
+                              ...selectedProperty,
+                              settings: {
+                                ...((selectedProperty as any).settings || {}),
+                                cleaningChecklist: newChecklist,
+                              },
+                              _checklistExpanded: true,
+                            } as any);
+
+                            // propertiesリストも更新
+                            setProperties(prev => prev.map(p =>
+                              p.id === selectedProperty.id
+                                ? { ...p, settings: { ...(p as any).settings, cleaningChecklist: newChecklist } } as any
+                                : p
+                            ));
+                          } catch (error) {
+                            console.error('Failed to save checklist:', error);
+                            alert('チェックリストの保存に失敗しました');
                           }
                         }}
                       />
-                      <p className="text-[10px] text-blue-500">
-                        Airbnb / Booking.com などのiCal URLを入力してEnterキーで保存
-                      </p>
                     </div>
                   )}
                 </div>
@@ -3896,9 +4568,54 @@ export function UnifiedApp() {
                       <p className="text-2xl font-bold" style={{ color: BRAND_GREEN }}>
                         ¥{(selectedProperty.cleaningFee || 0).toLocaleString()}
                       </p>
+                      {(selectedProperty as any).marketPrice && (
+                        <p className="text-xs text-gray-400 mt-1">
+                          市場相場: ¥{(selectedProperty as any).marketPrice.toLocaleString()}
+                        </p>
+                      )}
                     </div>
                     <button
-                      onClick={() => setShowAirbnbUrlInput(true)}
+                      onClick={async () => {
+                        try {
+                          const { getMarketPrice } = await import('@/lib/functions');
+                          const lat = selectedProperty.geo?.lat || 26.5;
+                          const lng = selectedProperty.geo?.lng || 127.9;
+                          const bedrooms = selectedProperty.rooms || 2;
+
+                          const result = await getMarketPrice({ lat, lng, bedrooms });
+
+                          // Firestoreを更新
+                          const { setDoc, doc } = await import('firebase/firestore');
+                          await setDoc(doc(db, 'registeredProperties', selectedProperty.id), {
+                            marketPrice: result.adjustedPrice,
+                            marketPriceRange: result.priceRange,
+                            cleaningFee: result.adjustedPrice, // 清掃料金も相場に更新
+                            marketPriceUpdatedAt: new Date(),
+                            updatedAt: new Date(),
+                          }, { merge: true });
+
+                          // ローカルの状態も更新
+                          setSelectedProperty({
+                            ...selectedProperty,
+                            cleaningFee: result.adjustedPrice,
+                          } as any);
+
+                          // propertiesリストも更新
+                          setProperties(prev => prev.map(p =>
+                            p.id === selectedProperty.id
+                              ? { ...p, cleaningFee: result.adjustedPrice }
+                              : p
+                          ));
+
+                          alert(`市場相場: ¥${result.adjustedPrice.toLocaleString()}\n` +
+                            `範囲: ¥${result.priceRange.min.toLocaleString()} 〜 ¥${result.priceRange.max.toLocaleString()}\n` +
+                            `${result.seasonType === 'peak' ? '(繁忙期価格)' : '(通常期価格)'}\n\n` +
+                            result.recommendation + '\n\n✓ 清掃料金を更新しました');
+                        } catch (error) {
+                          console.error('Market price fetch failed:', error);
+                          alert('相場取得に失敗しました');
+                        }
+                      }}
                       className="px-4 py-2 text-white rounded-lg text-sm font-medium flex items-center gap-1 shadow-sm"
                       style={{ backgroundColor: BRAND_GREEN }}
                     >
@@ -3906,38 +4623,6 @@ export function UnifiedApp() {
                     </button>
                   </div>
 
-                  {/* Airbnb URL入力（折りたたみ式） */}
-                  <div className="mt-3 pt-3 border-t border-gray-200">
-                    <button
-                      onClick={() => setShowAirbnbUrlInput(!showAirbnbUrlInput)}
-                      className="flex items-center gap-1 text-xs text-gray-500 hover:text-gray-700"
-                    >
-                      <StatusIcon type="chevronRight" className={`w-3 h-3 transition-transform ${showAirbnbUrlInput ? 'rotate-90' : ''}`} />
-                      Airbnb URLから情報を取得
-                    </button>
-                    {showAirbnbUrlInput && (
-                      <div className="mt-3">
-                        <p className="text-xs text-gray-500 mb-2">
-                          URLを入力すると自動で物件情報を取得し、適正価格を診断できます
-                        </p>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            placeholder="https://www.airbnb.com/rooms/..."
-                            defaultValue={selectedProperty.airbnbUrl || ''}
-                            className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2"
-                            style={{ '--tw-ring-color': BRAND_GREEN } as React.CSSProperties}
-                          />
-                          <button
-                            className="px-4 py-2 text-white rounded-lg text-sm font-medium"
-                            style={{ backgroundColor: BRAND_GREEN }}
-                          >
-                            取得
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
                 </div>
 
                 {/* ステータス別アクション */}
@@ -4000,259 +4685,45 @@ export function UnifiedApp() {
                   </button>
                 )}
 
-                {/* クルーを探す / 清掃待ちの場合は専用カード */}
+                {/* 清掃募集への誘導カード - カレンダーから募集するよう案内 */}
                 {selectedProperty.status !== 'recruiting_crew' &&
                  selectedProperty.status !== 'cleaning_in_progress' &&
                  selectedProperty.status !== 'guest_staying' && (
-                  selectedProperty.status === 'cleaning_waiting' ? (() => {
-                    // 清掃料金と緊急モード判定
-                    const baseCleaningFee = selectedProperty.cleaningFee || 5000;
-                    const marketAvg = Math.round(baseCleaningFee * 0.85);
-                    const emergencyThreshold = Math.ceil(marketAvg * 1.5);
-                    const actualFee = customCleaningFee ?? baseCleaningFee;
-                    const isEmergencyPrice = actualFee >= emergencyThreshold;
-
-                    // チェックインまでの時間を計算（nextCheckinから）
-                    const parseCheckinTime = () => {
-                      const checkin = selectedProperty.nextCheckin;
-                      if (!checkin) return null;
-                      const [hours, minutes] = checkin.split(':').map(Number);
-                      if (isNaN(hours) || isNaN(minutes)) return null;
-                      const now = new Date();
-                      const checkinDate = new Date();
-                      checkinDate.setHours(hours, minutes, 0, 0);
-                      // もし過去の時刻なら明日と仮定
-                      if (checkinDate < now) checkinDate.setDate(checkinDate.getDate() + 1);
-                      return checkinDate;
-                    };
-                    const checkinTime = parseCheckinTime();
-                    const hoursUntilCheckin = checkinTime
-                      ? Math.max(0, (checkinTime.getTime() - Date.now()) / (1000 * 60 * 60))
-                      : null;
-                    const isUrgentTiming = hoursUntilCheckin !== null && hoursUntilCheckin <= 3;
-
-                    return (
-                    // 清掃待ちステータス: オレンジカードスタイル
-                    <div className="bg-orange-50 rounded-xl p-4 border border-orange-200">
-                      <p className="text-sm font-medium text-orange-700 mb-1 flex items-center gap-1"><StatusIcon type="clock" className="w-4 h-4" /> 清掃待ち</p>
-                      <p className="text-xs text-orange-600 mb-3">
-                        次のチェックイン: {selectedProperty.nextCheckin || '未設定'}
-                        {hoursUntilCheckin !== null && hoursUntilCheckin <= 3 && (
-                          <span className="ml-2 text-red-600 font-bold">（あと{Math.floor(hoursUntilCheckin)}時間{Math.round((hoursUntilCheckin % 1) * 60)}分）</span>
-                        )}
-                      </p>
-
-                      {/* 緊急モード案内 - チェックイン3時間以内の場合 */}
-                      {isUrgentTiming && (
-                        <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
-                          <div className="flex items-start gap-2">
-                            <span className="text-xl">🚨</span>
-                            <div className="flex-1">
-                              <p className="text-sm font-bold text-red-700">緊急モードが利用可能</p>
-                              <p className="text-xs text-red-600 mt-1">
-                                <span className="font-bold">¥{emergencyThreshold.toLocaleString()}以上</span>で募集すると、
-                                緊急モードが発動し、マップ上で目立つ赤い点滅表示になります。
-                              </p>
-                              <p className="text-xs text-gray-500 mt-1">
-                                （相場 ¥{marketAvg.toLocaleString()} の1.5倍以上）
-                              </p>
-                            </div>
-                          </div>
-
-                          {/* 料金調整 */}
-                          <div className="mt-3 pt-3 border-t border-red-200">
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm text-gray-700">募集料金:</span>
-                              <div className="flex-1 relative">
-                                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">¥</span>
-                                <input
-                                  type="number"
-                                  value={actualFee}
-                                  onChange={(e) => setCustomCleaningFee(Number(e.target.value))}
-                                  min={1000}
-                                  step={500}
-                                  className="w-full pl-7 pr-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-red-400"
-                                />
-                              </div>
-                            </div>
-                            <div className="flex gap-2 mt-2">
-                              <button
-                                onClick={() => setCustomCleaningFee(baseCleaningFee)}
-                                className={`flex-1 py-1.5 text-xs rounded-lg border transition-colors ${
-                                  actualFee === baseCleaningFee
-                                    ? 'bg-gray-200 border-gray-300 text-gray-700'
-                                    : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
-                                }`}
-                              >
-                                通常 ¥{baseCleaningFee.toLocaleString()}
-                              </button>
-                              <button
-                                onClick={() => setCustomCleaningFee(emergencyThreshold)}
-                                className={`flex-1 py-1.5 text-xs rounded-lg border transition-colors ${
-                                  isEmergencyPrice
-                                    ? 'bg-red-500 border-red-500 text-white'
-                                    : 'bg-white border-red-300 text-red-600 hover:bg-red-50'
-                                }`}
-                              >
-                                🚨 緊急 ¥{emergencyThreshold.toLocaleString()}
-                              </button>
-                            </div>
-                            {isEmergencyPrice && (
-                              <p className="text-xs text-red-600 mt-2 font-medium text-center">
-                                ✓ 緊急モードで募集されます
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      )}
-
-                      <button
-                        onClick={async () => {
-                          if (!selectedProperty) return;
-                          setIsCheckingStripe(true);
-
-                          // Stripe設定をチェック
-                          const stripeStatus = await checkHostStripeSetup();
-                          setIsCheckingStripe(false);
-                          if (!stripeStatus.ready) {
-                            setStripeSetupStep(stripeStatus.hasCustomer ? 'payment' : 'customer');
-                            setShowStripeSetupModal(true);
-                            return;
-                          }
-
-                          setIsSearchingCrew(true);
-
-                          const cleaningFee = actualFee;
-                          const newTask: TaskForMap = {
-                            id: `task-${selectedProperty.id}-${Date.now()}`,
-                            propertyId: selectedProperty.id,
-                            hostId: 'current-host',
-                            propertyName: selectedProperty.name,
-                            address: selectedProperty.address,
-                            geo: selectedProperty.geo,
-                            status: 'open' as const,
-                            pricing: {
-                              model: 'fixed' as const,
-                              amount: cleaningFee,
-                              currency: 'jpy' as const,
-                              estimated_hours: Math.ceil((selectedProperty.rooms || 1) * 0.75 + (selectedProperty.bathrooms || 1) * 0.5),
-                            },
-                            is_emergency: isUrgentTiming && isEmergencyPrice,
-                            requires_photo_report: false,
-                            assignedCrewId: null,
-                            matchedAt: null,
-                            scheduledDate: { seconds: Date.now() / 1000 + 86400 } as any,
-                            checkoutTime: selectedProperty.nextCheckin || '11:00',
-                            notes: selectedProperty.description || '',
-                            repostedCount: 0,
-                            createdAt: { seconds: Date.now() / 1000 } as any,
-                            updatedAt: { seconds: Date.now() / 1000 } as any,
-                            marketAverage: marketAvg,
-                            priceRating: getPriceRatingFromAmount(cleaningFee, marketAvg),
-                            rooms: selectedProperty.rooms || 1,
-                            photoUrl: selectedProperty.photoUrl,
-                          };
-
-                          await savePublishedTaskToFirestore(newTask);
-                          await updatePropertyStatusInFirestore(selectedProperty.id, 'recruiting_crew');
-                          setIsSearchingCrew(false);
-                          setCustomCleaningFee(null); // リセット
-                          setShowPublishedModal(true);
-                        }}
-                        disabled={isSearchingCrew || isCheckingStripe}
-                        className={`w-full py-3 text-white rounded-xl font-bold shadow-lg transition-colors disabled:opacity-60 flex items-center justify-center gap-2 ${
-                          isUrgentTiming && isEmergencyPrice ? 'animate-emergency-border-pulse' : ''
-                        }`}
-                        style={{ backgroundColor: isUrgentTiming && isEmergencyPrice ? '#EF4444' : BRAND_GREEN }}
+                  <div
+                    className="rounded-xl p-4 border"
+                    style={{ backgroundColor: `${BRAND_GREEN}08`, borderColor: `${BRAND_GREEN}30` }}
+                  >
+                    <div className="flex items-start gap-3">
+                      <div
+                        className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0"
+                        style={{ backgroundColor: `${BRAND_GREEN}15` }}
                       >
-                        {isSearchingCrew || isCheckingStripe ? (
-                          <>
-                            <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                            </svg>
-                            {isCheckingStripe ? '決済設定を確認中...' : 'クルーを探しています...'}
-                          </>
-                        ) : isUrgentTiming && isEmergencyPrice ? (
-                          <><span className="text-lg">🚨</span> 緊急募集を開始</>
-                        ) : (
-                          <><StatusIcon type="search" className="w-5 h-5" /> 清掃クルーを探す</>
-                        )}
-                      </button>
-                    </div>
-                    );
-                  })() : (
-                    // その他ステータス（空室など）: 青ボタン
-                    <button
-                      onClick={async () => {
-                        if (!selectedProperty) return;
-                        setIsCheckingStripe(true);
-
-                        // Stripe設定をチェック
-                        const stripeStatus = await checkHostStripeSetup();
-                        setIsCheckingStripe(false);
-                        if (!stripeStatus.ready) {
-                          setStripeSetupStep(stripeStatus.hasCustomer ? 'payment' : 'customer');
-                          setShowStripeSetupModal(true);
-                          return;
-                        }
-
-                        setIsSearchingCrew(true);
-
-                        const cleaningFee = selectedProperty.cleaningFee || 5000;
-                        const marketAvg = Math.round(cleaningFee * 0.85);
-                        const newTask: TaskForMap = {
-                          id: `task-${selectedProperty.id}-${Date.now()}`,
-                          propertyId: selectedProperty.id,
-                          hostId: 'current-host',
-                          propertyName: selectedProperty.name,
-                          address: selectedProperty.address,
-                          geo: selectedProperty.geo,
-                          status: 'open' as const,
-                          pricing: {
-                            model: 'fixed' as const,
-                            amount: cleaningFee,
-                            currency: 'jpy' as const,
-                            estimated_hours: Math.ceil((selectedProperty.rooms || 1) * 0.75 + (selectedProperty.bathrooms || 1) * 0.5),
-                          },
-                          is_emergency: false,
-                          assignedCrewId: null,
-                          requires_photo_report: false,
-                          matchedAt: null,
-                          scheduledDate: { seconds: Date.now() / 1000 + 86400 } as any,
-                          checkoutTime: '11:00',
-                          notes: selectedProperty.description || '',
-                          repostedCount: 0,
-                          createdAt: { seconds: Date.now() / 1000 } as any,
-                          updatedAt: { seconds: Date.now() / 1000 } as any,
-                          marketAverage: marketAvg,
-                          priceRating: getPriceRatingFromAmount(cleaningFee, marketAvg),
-                          rooms: selectedProperty.rooms || 1,
-                          photoUrl: selectedProperty.photoUrl,
-                        };
-
-                        await savePublishedTaskToFirestore(newTask);
-                        await updatePropertyStatusInFirestore(selectedProperty.id, 'recruiting_crew');
-                        setIsSearchingCrew(false);
-                        setShowPublishedModal(true);
-                      }}
-                      disabled={isSearchingCrew || isCheckingStripe}
-                      className="w-full py-4 text-white rounded-xl font-bold text-lg shadow-lg transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
-                      style={{ backgroundColor: BRAND_GREEN }}
-                    >
-                      {isSearchingCrew || isCheckingStripe ? (
-                        <>
-                          <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                        <svg className="w-5 h-5" style={{ color: BRAND_GREEN }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                        </svg>
+                      </div>
+                      <div className="flex-1">
+                        <p className="font-bold text-gray-800 mb-1">清掃クルーを募集するには</p>
+                        <p className="text-sm text-gray-600 mb-3">
+                          カレンダーでチェックアウト日をタップして、清掃を募集してください。
+                          iCal連携で予約を自動取得できます。
+                        </p>
+                        <button
+                          onClick={() => {
+                            setSelectedProperty(null);
+                            setActiveTab('calendar');
+                          }}
+                          className="w-full py-3 text-white rounded-xl font-bold shadow-lg hover:opacity-90 transition-colors flex items-center justify-center gap-2"
+                          style={{ backgroundColor: BRAND_GREEN }}
+                        >
+                          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
                           </svg>
-                          {isCheckingStripe ? '決済設定を確認中...' : 'クルーを探しています...'}
-                        </>
-                      ) : (
-                        <><StatusIcon type="search" className="w-5 h-5" /> クルーを探す</>
-                      )}
-                    </button>
-                  )
+                          カレンダーを開く
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
@@ -4507,12 +4978,17 @@ export function UnifiedApp() {
             <div className="overflow-y-auto p-4 space-y-6" style={{ maxHeight: 'calc(85vh - 60px)' }}>
               {/* Hero Section */}
               <div className="text-center py-4">
-                <div className="w-20 h-20 mx-auto mb-4 rounded-2xl flex items-center justify-center" style={{ backgroundColor: `${BRAND_GREEN}15` }}>
-                  <span className="text-4xl">🗺️</span>
+                <div className="w-24 h-24 mx-auto mb-4 flex items-center justify-center">
+                  <img src="/mapika.svg" alt="Mapika" className="w-20 h-20" />
                 </div>
                 <h3 className="text-xl font-bold text-gray-800 mb-2">マピカ</h3>
                 <p className="text-sm text-gray-500">民泊清掃マッチングプラットフォーム</p>
-                <p className="text-xs text-gray-400 mt-1">マップがピカッと光る ✨</p>
+                <p className="text-xs text-gray-400 mt-1 flex items-center justify-center gap-1">
+                  マップがピカッと光る
+                  <svg className="w-4 h-4 text-amber-400" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3zm5 11l1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3z"/>
+                  </svg>
+                </p>
               </div>
 
               {/* キャッチコピー */}
@@ -4522,11 +4998,15 @@ export function UnifiedApp() {
                 </p>
               </div>
 
-              {/* オーナー向け機能 */}
+              {/* ホスト向け機能 */}
               <div>
                 <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
-                  <span className="w-8 h-8 rounded-lg bg-emerald-100 flex items-center justify-center">🏠</span>
-                  オーナー向け機能
+                  <span className="w-8 h-8 rounded-lg bg-emerald-100 flex items-center justify-center">
+                    <svg className="w-4 h-4 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+                    </svg>
+                  </span>
+                  ホスト向け機能
                 </h4>
                 <div className="space-y-2 text-sm text-gray-600">
                   <div className="flex items-start gap-2">
@@ -4550,7 +5030,9 @@ export function UnifiedApp() {
                     <div><span className="font-medium">チャット</span>: クルーとリアルタイムでやり取り</div>
                   </div>
                   <div className="flex items-start gap-2">
-                    <span className="text-red-500 mt-0.5">🚨</span>
+                    <svg className="w-4 h-4 text-red-500 mt-0.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                    </svg>
                     <div><span className="font-medium">緊急募集</span>: 直前でも目立つ表示で即マッチング</div>
                   </div>
                 </div>
@@ -4559,7 +5041,11 @@ export function UnifiedApp() {
               {/* クルー向け機能 */}
               <div>
                 <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
-                  <span className="w-8 h-8 rounded-lg bg-blue-100 flex items-center justify-center">🧹</span>
+                  <span className="w-8 h-8 rounded-lg bg-blue-100 flex items-center justify-center">
+                    <svg className="w-4 h-4 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
+                    </svg>
+                  </span>
                   クルー向け機能
                 </h4>
                 <div className="space-y-2 text-sm text-gray-600">
@@ -4569,7 +5055,7 @@ export function UnifiedApp() {
                   </div>
                   <div className="flex items-start gap-2">
                     <span className="text-blue-500 mt-0.5">✓</span>
-                    <div><span className="font-medium">報酬ランク表示</span>: お宝🟡・好条件🔵・標準🟢で一目瞭然</div>
+                    <div><span className="font-medium">報酬ランク表示</span>: お宝<span className="inline-block w-3 h-3 rounded-full bg-amber-400 mx-0.5"></span>・好条件<span className="inline-block w-3 h-3 rounded-full bg-blue-500 mx-0.5"></span>・標準<span className="inline-block w-3 h-3 rounded-full bg-emerald-500 mx-0.5"></span>で一目瞭然</div>
                   </div>
                   <div className="flex items-start gap-2">
                     <span className="text-blue-500 mt-0.5">✓</span>
@@ -4593,7 +5079,11 @@ export function UnifiedApp() {
               {/* 安心・安全 */}
               <div>
                 <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
-                  <span className="w-8 h-8 rounded-lg bg-purple-100 flex items-center justify-center">🔒</span>
+                  <span className="w-8 h-8 rounded-lg bg-purple-100 flex items-center justify-center">
+                    <svg className="w-4 h-4 text-purple-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                    </svg>
+                  </span>
                   安心・安全
                 </h4>
                 <div className="space-y-2 text-sm text-gray-600">
@@ -4628,7 +5118,7 @@ export function UnifiedApp() {
 
               {/* Footer */}
               <div className="text-center text-xs text-gray-400 pt-2 pb-4">
-                <p>© 2024 株式会社LUFIS. All rights reserved.</p>
+                <p>© 2026 株式会社LUFIS. All rights reserved.</p>
                 <p className="mt-1">Application developed in Okinawa</p>
                 <button
                   onClick={() => {
@@ -4803,9 +5293,50 @@ export function UnifiedApp() {
 
               {/* Footer */}
               <div className="text-center text-xs text-gray-400 pt-4 pb-2 border-t">
-                <p>最終更新日: 2024年12月</p>
+                <p>最終更新日: 2026年2月</p>
                 <p className="mt-1">© 2024 株式会社LUFIS. All rights reserved.</p>
                 <p className="mt-1">Application developed in Okinawa</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* iCal Sync Complete Modal */}
+      {syncCompleteModal?.show && (
+        <div className="fixed inset-0 bg-black/50 z-[10001] flex items-center justify-center px-4" onClick={() => setSyncCompleteModal(null)}>
+          <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-xl" onClick={e => e.stopPropagation()}>
+            <div className="p-6 text-center">
+              <div className="w-16 h-16 mx-auto mb-4 bg-emerald-100 rounded-full flex items-center justify-center">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#00BF00" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                  <polyline points="22 4 12 14.01 9 11.01"></polyline>
+                </svg>
+              </div>
+              <h3 className="text-lg font-bold text-gray-800 mb-2">同期が完了しました！</h3>
+              <p className="text-sm text-gray-500 mb-6">
+                {syncCompleteModal.count === -1
+                  ? '予約データとスケジュールを作成しました。'
+                  : `${syncCompleteModal.count}件の予約データとスケジュールを作成しました。`}
+              </p>
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setSyncCompleteModal(null)}
+                  className="flex-1 py-3 bg-gray-100 text-gray-700 rounded-xl font-medium"
+                >
+                  閉じる
+                </button>
+                <button
+                  onClick={() => {
+                    setSyncCompleteModal(null);
+                    setSelectedProperty(null);
+                    setActiveTab('schedule');
+                  }}
+                  className="flex-1 py-3 text-white rounded-xl font-medium"
+                  style={{ backgroundColor: BRAND_GREEN }}
+                >
+                  スケジュールを見る
+                </button>
               </div>
             </div>
           </div>
@@ -4889,21 +5420,62 @@ export function UnifiedApp() {
             </div>
 
             <div className="p-4">
-              <p className="text-xs text-gray-500 mb-3">沖縄の主要エリア</p>
-              <div className="flex flex-wrap gap-2">
-                {quickLocations.map((loc) => (
-                  <button
-                    key={loc.name}
-                    onClick={() => {
-                      setUserLocation({ lat: loc.lat, lng: loc.lng });
-                      setShowLocationSearch(false);
-                    }}
-                    className="px-4 py-2 bg-gray-100 hover:bg-blue-100 hover:text-blue-700 rounded-full text-sm transition-colors"
-                  >
-                    {loc.name}
-                  </button>
-                ))}
-              </div>
+              {searchHistory.length > 0 ? (
+                <>
+                  <div className="flex items-center justify-between mb-3">
+                    <p className="text-xs text-gray-500">検索履歴</p>
+                    <button
+                      onClick={() => {
+                        setSearchHistory([]);
+                        safeStorage.removeItem('mapika_search_history');
+                      }}
+                      className="text-xs text-gray-400 hover:text-red-500"
+                    >
+                      履歴をクリア
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {searchHistory.map((item, idx) => (
+                      <button
+                        key={idx}
+                        onClick={() => {
+                          setUserLocation({ lat: item.lat, lng: item.lng });
+                          setShowLocationSearch(false);
+                        }}
+                        className="px-4 py-2 bg-gray-100 hover:bg-blue-100 hover:text-blue-700 rounded-full text-sm transition-colors"
+                      >
+                        {item.query}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs text-gray-500 mb-3">沖縄の主要エリア</p>
+                  <div className="flex flex-wrap gap-2">
+                    {quickLocations.map((loc) => (
+                      <button
+                        key={loc.name}
+                        onClick={() => {
+                          setUserLocation({ lat: loc.lat, lng: loc.lng });
+                          setShowLocationSearch(false);
+                          // 履歴に追加
+                          setSearchHistory(prev => {
+                            const newEntry = { query: loc.name, lat: loc.lat, lng: loc.lng };
+                            const filtered = prev.filter(h => h.query !== loc.name);
+                            const updated = [newEntry, ...filtered].slice(0, 10);
+                            safeStorage.setItem('mapika_search_history', JSON.stringify(updated));
+                            return updated;
+                          });
+                        }}
+                        className="px-4 py-2 bg-gray-100 hover:bg-blue-100 hover:text-blue-700 rounded-full text-sm transition-colors"
+                      >
+                        {loc.name}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -5012,40 +5584,52 @@ export function UnifiedApp() {
               )}
 
               {stripeSetupStep === 'payment' && (
-                <button
-                  onClick={async () => {
-                    try {
-                      setIsCheckingStripe(true);
-                      const { createHostSetupIntent } = await import('@/lib/functions');
-                      const result = await createHostSetupIntent();
-                      setStripeClientSecret(result.clientSecret);
-                      // Stripe Checkout URLにリダイレクト（実際のStripe Elementsの実装が必要）
-                      // 今はシンプルにアラートを表示
-                      alert('Stripe決済設定ページを開きます。カード情報を登録してください。\n\n※ 開発中: Stripe Elementsの統合が必要です');
-                      // 仮に完了とする
+                stripeClientSecret ? (
+                  // Stripe Elements カード入力フォーム
+                  <StripeCardSetup
+                    clientSecret={stripeClientSecret}
+                    onSuccess={() => {
                       setStripeSetupStep('complete');
-                    } catch (e) {
-                      console.error('Failed to create setup intent:', e);
-                      alert('設定に失敗しました');
-                    } finally {
-                      setIsCheckingStripe(false);
-                    }
-                  }}
-                  disabled={isCheckingStripe}
-                  className="w-full py-3 bg-emerald-500 text-white rounded-xl font-bold disabled:opacity-50 flex items-center justify-center gap-2"
-                >
-                  {isCheckingStripe ? (
-                    <>
-                      <svg className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                      </svg>
-                      準備中...
-                    </>
-                  ) : (
-                    'カードを登録'
-                  )}
-                </button>
+                      setStripeClientSecret(null);
+                    }}
+                    onCancel={() => {
+                      setShowStripeSetupModal(false);
+                      setStripeSetupStep('check');
+                      setStripeClientSecret(null);
+                    }}
+                  />
+                ) : (
+                  // SetupIntent取得ボタン
+                  <button
+                    onClick={async () => {
+                      try {
+                        setIsCheckingStripe(true);
+                        const { createHostSetupIntent } = await import('@/lib/functions');
+                        const result = await createHostSetupIntent();
+                        setStripeClientSecret(result.clientSecret);
+                      } catch (e) {
+                        console.error('Failed to create setup intent:', e);
+                        alert('設定の準備に失敗しました。もう一度お試しください。');
+                      } finally {
+                        setIsCheckingStripe(false);
+                      }
+                    }}
+                    disabled={isCheckingStripe}
+                    className="w-full py-3 bg-emerald-500 text-white rounded-xl font-bold disabled:opacity-50 flex items-center justify-center gap-2"
+                  >
+                    {isCheckingStripe ? (
+                      <>
+                        <svg className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                        </svg>
+                        準備中...
+                      </>
+                    ) : (
+                      'カードを登録'
+                    )}
+                  </button>
+                )
               )}
 
               {stripeSetupStep === 'complete' && (
@@ -5062,6 +5646,22 @@ export function UnifiedApp() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Host Onboarding Modal - 物件ゼロの新規ホスト向け */}
+      {showOnboardingModal && profile?.userId && (
+        <PropertyOnboardingModal
+          userId={profile.userId}
+          onComplete={() => {
+            setShowOnboardingModal(false);
+            setHasCompletedOnboarding(true);
+            safeStorage.setItem('mapika_host_onboarding_complete', 'true');
+          }}
+          onSkip={() => {
+            setShowOnboardingModal(false);
+            // スキップしても次回は表示しない（物件がゼロなら表示される仕様）
+          }}
+        />
       )}
 
     </div>

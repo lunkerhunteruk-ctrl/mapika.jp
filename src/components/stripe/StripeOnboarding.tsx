@@ -49,7 +49,9 @@ export function StripeOnboarding({
     <div className="bg-white rounded-xl p-6 shadow-sm">
       <div className="text-center mb-6">
         <div className="w-16 h-16 bg-purple-100 rounded-full flex items-center justify-center mx-auto mb-4">
-          <span className="text-3xl">💳</span>
+          <svg className="w-8 h-8 text-purple-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+          </svg>
         </div>
         <h2 className="text-xl font-bold text-gray-800 mb-2">
           報酬受取の設定

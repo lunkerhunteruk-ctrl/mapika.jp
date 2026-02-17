@@ -6,14 +6,14 @@
 importScripts('https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/10.8.0/firebase-messaging-compat.js');
 
-// Firebase初期化
+// Firebase初期化 (mapika-487214 - 統一プロジェクト)
 firebase.initializeApp({
-  apiKey: 'AIzaSyAl2dB59JxXmayvxt0HQhGPLiQKmdmCqTs',
-  authDomain: 'mapika-96394.firebaseapp.com',
-  projectId: 'mapika-96394',
-  storageBucket: 'mapika-96394.firebasestorage.app',
-  messagingSenderId: '1062139262099',
-  appId: '1:1062139262099:web:7596caf658de97e9b70966',
+  apiKey: 'AIzaSyDIY0c1NsnuaavzMqi52d54UtS9Wj7yz8g',
+  authDomain: 'mapika-487214.firebaseapp.com',
+  projectId: 'mapika-487214',
+  storageBucket: 'mapika-487214.firebasestorage.app',
+  messagingSenderId: '409667331812',
+  appId: '1:409667331812:web:c1d30159d56e15abbdeef1',
 });
 
 const messaging = firebase.messaging();

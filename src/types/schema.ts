@@ -139,10 +139,11 @@ export interface CleaningChecklist {
 export interface PropertySettings {
   defaultCheckoutTime: string;
   cleaningStartTime?: string;  // デフォルト清掃開始時間（固定時刻）
-  cleaningStartOffset?: {      // チェックアウトからのオフセット
+  cleaningStartOffset?: {      // チェックアウトからのオフセット（レガシー）
     hours: number;
     minutes: number;
   };
+  cleaningStartOffsetMinutes?: number;  // チェックアウトから清掃開始までの分数（0-120、10分刻み）
   useOffsetForCleaningStart?: boolean;  // オフセット方式を使用するか
   required_supplies: string[];
   requires_photo_report: boolean; // 清掃レポート写真必須か
@@ -208,12 +209,24 @@ export interface TaskPayment {
   crewPayout: number;                    // Crewへの支払い額
 }
 
+export type CancellationReason =
+  | 'grace_period'           // 10分以内の自由キャンセル
+  | 'guest_present'          // ゲストがまだ滞在中
+  | 'property_issue'         // 物件の問題（設備故障、危険等）
+  | 'personal_emergency'     // クルー個人の緊急事態
+  | 'host_schedule_change'   // ホスト都合の予定変更
+  | 'other';                 // その他
+
 export interface TaskCancelInfo {
   cancelledAt: Timestamp;
   cancelledBy: 'crew' | 'host' | 'system';
-  reason: string;
-  wasGracePeriod: boolean;  // 10分以内のキャンセルか
-  penaltyApplied: boolean;
+  reason: CancellationReason;
+  reasonText?: string;           // 詳細説明
+  wasGracePeriod: boolean;       // 10分以内のキャンセルか
+  compensationAmount: number;    // 補償金額（キャンセルされた側への支払い）
+  compensationPaidTo?: 'crew' | 'host';  // 補償金の受取人
+  paymentIntentCancelled: boolean;  // Stripe保留がキャンセルされたか
+  evidencePhotos?: string[];     // 証拠写真URL（ゲスト滞在等の場合）
 }
 
 export interface Task {
@@ -534,3 +547,67 @@ export const PLATFORM_FEE_RATE = 0.20;
 
 /** キャンセル時のレーティング減点 */
 export const CANCEL_RATING_PENALTY = 0.5;
+
+// ============================================
+// Cancellation Compensation Rules
+// ============================================
+
+/** 最低補償金額 */
+export const MIN_COMPENSATION_AMOUNT = 2000;
+
+/** 補償率: ゲスト滞在中等の物件問題 */
+export const COMPENSATION_RATE_PROPERTY_ISSUE = 0.20;
+
+/** 補償率: ホスト都合キャンセル（24時間以上前） */
+export const COMPENSATION_RATE_HOST_EARLY = 0.20;
+
+/** 補償率: ホスト都合キャンセル（24時間以内） */
+export const COMPENSATION_RATE_HOST_LATE = 0.50;
+
+/** ホストキャンセルの24時間境界（ミリ秒） */
+export const HOST_CANCEL_LATE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * キャンセル補償金額を計算
+ * @param taskAmount タスクの報酬額
+ * @param cancelledBy キャンセル実行者
+ * @param reason キャンセル理由
+ * @param hoursUntilStart 作業開始までの時間（時間）
+ * @returns 補償金額
+ */
+export function calculateCancellationCompensation(
+  taskAmount: number,
+  cancelledBy: 'crew' | 'host',
+  reason: CancellationReason,
+  hoursUntilStart?: number
+): number {
+  // Grace Period内は補償なし
+  if (reason === 'grace_period') {
+    return 0;
+  }
+
+  // クルー都合（個人的理由）の場合は補償なし
+  if (cancelledBy === 'crew' && reason === 'personal_emergency') {
+    return 0;
+  }
+
+  // クルーキャンセルで物件問題（ゲスト滞在等）の場合
+  if (cancelledBy === 'crew' && (reason === 'guest_present' || reason === 'property_issue')) {
+    const calculated = Math.round(taskAmount * COMPENSATION_RATE_PROPERTY_ISSUE);
+    return Math.max(calculated, MIN_COMPENSATION_AMOUNT);
+  }
+
+  // ホスト都合キャンセルの場合
+  if (cancelledBy === 'host') {
+    // 24時間以上前
+    if (hoursUntilStart !== undefined && hoursUntilStart >= 24) {
+      const calculated = Math.round(taskAmount * COMPENSATION_RATE_HOST_EARLY);
+      return Math.max(calculated, MIN_COMPENSATION_AMOUNT);
+    }
+    // 24時間以内
+    const calculated = Math.round(taskAmount * COMPENSATION_RATE_HOST_LATE);
+    return calculated;
+  }
+
+  return 0;
+}

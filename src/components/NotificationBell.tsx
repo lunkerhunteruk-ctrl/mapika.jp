@@ -15,6 +15,7 @@ interface Notification {
 interface NotificationBellProps {
   userId: string;
   onNotificationClick?: (notification: Notification) => void;
+  onOpenStripeRegistration?: () => void;
 }
 
 // ローカルストレージキー
@@ -162,6 +163,17 @@ function getNotificationIconConfig(type: string): IconConfig {
           </svg>
         ),
       };
+    case 'account_action_required':
+    case 'account_verified':
+      return {
+        bgColor: 'bg-blue-100',
+        iconColor: 'text-blue-600',
+        icon: (
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+          </svg>
+        ),
+      };
     default:
       return {
         bgColor: 'bg-gray-100',
@@ -230,11 +242,18 @@ function loadFromLocalStorage(): Notification[] {
   }
 }
 
-export function NotificationBell({ userId, onNotificationClick }: NotificationBellProps) {
+export function NotificationBell({ userId, onNotificationClick, onOpenStripeRegistration }: NotificationBellProps) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [selectedNotification, setSelectedNotification] = useState<Notification | null>(null);
+
+  // Stripe登録アクションハンドラ
+  const handleStripeRegistration = useCallback(() => {
+    setSelectedNotification(null);
+    setIsOpen(false);
+    onOpenStripeRegistration?.();
+  }, [onOpenStripeRegistration]);
 
   // Firestoreリスナー + ローカルストレージ
   useEffect(() => {
@@ -489,7 +508,7 @@ export function NotificationBell({ userId, onNotificationClick }: NotificationBe
               )}
             </div>
 
-            {/* フッター - タスクに関連する通知の場合はアクションボタンを表示 */}
+            {/* フッター - アクションボタンを表示 */}
             {selectedNotification.data?.taskId && (
               <div className="px-4 py-3 bg-gray-50 border-t">
                 <button
@@ -497,6 +516,21 @@ export function NotificationBell({ userId, onNotificationClick }: NotificationBe
                   className="w-full py-3 bg-emerald-500 text-white rounded-xl font-medium hover:bg-emerald-600 transition-colors"
                 >
                   詳細を確認する
+                </button>
+              </div>
+            )}
+
+            {/* Stripe登録アクション */}
+            {selectedNotification.type === 'account_action_required' && onOpenStripeRegistration && (
+              <div className="px-4 py-3 bg-gray-50 border-t">
+                <button
+                  onClick={handleStripeRegistration}
+                  className="w-full py-3 bg-blue-500 text-white rounded-xl font-medium hover:bg-blue-600 transition-colors flex items-center justify-center gap-2"
+                >
+                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                  </svg>
+                  本人確認を完了する
                 </button>
               </div>
             )}

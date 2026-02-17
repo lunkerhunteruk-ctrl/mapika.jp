@@ -115,6 +115,7 @@ type PropertyStatus = 'cleaning_waiting' | 'cleaning_in_progress' | 'cleaning_do
 
 interface MockProperty {
   id: string;
+  hostId?: string; // 物件オーナーのユーザーID
   name: string;
   status: PropertyStatus;
   nextCheckout?: string;
@@ -137,7 +138,6 @@ interface MockProperty {
 
 // Firestoreコレクション名
 const PROPERTIES_COLLECTION = 'registeredProperties';
-const PUBLISHED_TASKS_COLLECTION = 'tasks'; // Cloud Functions と統一
 
 // Firestoreに物件を保存
 async function savePropertyToFirestore(property: MockProperty): Promise<boolean> {
@@ -404,11 +404,29 @@ export function UnifiedApp() {
   });
 
   // UI状態
-  // ホストはcalendarをデフォルトに、クルーはmapをデフォルトに
+  // ホストはpropertiesをデフォルトに、クルーはmapをデフォルトに
   const [activeTab, setActiveTab] = useState<TabType>(() => {
     const savedRole = localStorage.getItem('mapika_user_role');
-    return savedRole === 'host' ? 'calendar' : 'map';
+    return savedRole === 'host' ? 'properties' : 'map';
   });
+
+  // userRoleが確定したらタブを適切に設定（真っ白画面防止）
+  useEffect(() => {
+    if (userRole === 'host') {
+      // ホストはproperties, calendar, schedule, map, chat, mypageのみ有効
+      const validHostTabs = ['properties', 'calendar', 'schedule', 'map', 'chat', 'mypage'];
+      if (!validHostTabs.includes(activeTab)) {
+        setActiveTab('properties');
+      }
+    } else if (userRole === 'crew') {
+      // クルーはmap, list, in_progress, completed, chat, mypageのみ有効
+      const validCrewTabs = ['map', 'list', 'in_progress', 'completed', 'chat', 'mypage'];
+      if (!validCrewTabs.includes(activeTab)) {
+        setActiveTab('map');
+      }
+    }
+  }, [userRole, activeTab]);
+
   const [selectedTask, setSelectedTask] = useState<TaskForMap | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isReportOnlyMode, setIsReportOnlyMode] = useState(false);
@@ -643,39 +661,39 @@ export function UnifiedApp() {
     }
   }, [profile?.userId]);
 
-  // 手動で物件データを再読み込み
+  // 手動で物件データを再読み込み（Cloud Function経由）
   const handleRefreshProperties = useCallback(async () => {
     setIsRefreshing(true);
-    console.log('[Firestore] Manual refresh started...');
+    console.log('[Refresh] Manual refresh started...');
 
     try {
-      // 物件データを再取得
-      const propertiesSnapshot = await getDocs(collection(db, PROPERTIES_COLLECTION));
-      const firestoreProperties: MockProperty[] = propertiesSnapshot.docs.map(doc => ({
-        ...doc.data(),
-        id: doc.id,
-      })) as MockProperty[];
+      const { getProperties, getPublishedTasks } = await import('@/lib/functions');
+
+      // 物件データを再取得（ホストは自分の物件のみ）
+      const hostIdFilter = userRole === 'host' ? profile?.userId : undefined;
+      const propertiesResult = await getProperties(hostIdFilter);
+      const firestoreProperties: MockProperty[] = propertiesResult.properties as unknown as MockProperty[];
 
       const firestoreIds = new Set(firestoreProperties.map(p => p.id));
       const initialNotInFirestore = INITIAL_MOCK_PROPERTIES.filter(p => !firestoreIds.has(p.id));
       setProperties([...initialNotInFirestore, ...firestoreProperties]);
 
-      // 公開タスクも再取得
-      const tasksSnapshot = await getDocs(collection(db, PUBLISHED_TASKS_COLLECTION));
-      const firestoreTasks: TaskForMap[] = tasksSnapshot.docs.map(doc => ({
-        ...doc.data(),
-        id: doc.id,
-      })) as TaskForMap[];
+      // タスクも再取得（ホストは自分のタスクのみ）
+      const taskOptions = userRole === 'host'
+        ? { hostId: profile?.userId }
+        : { crewId: profile?.userId };
+      const tasksResult = await getPublishedTasks(taskOptions);
+      const firestoreTasks: TaskForMap[] = tasksResult.tasks as unknown as TaskForMap[];
       setPublishedTasks(firestoreTasks);
 
       setLastRefreshed(new Date());
-      console.log('[Firestore] Manual refresh completed:', firestoreProperties.length, 'properties,', firestoreTasks.length, 'tasks');
+      console.log('[Refresh] Manual refresh completed:', firestoreProperties.length, 'properties,', firestoreTasks.length, 'tasks');
     } catch (error) {
-      console.error('[Firestore] Manual refresh error:', error);
+      console.error('[Refresh] Manual refresh error:', error);
     } finally {
       setIsRefreshing(false);
     }
-  }, []);
+  }, [userRole, profile?.userId]);
 
   // LIFF初期化（バックグラウンドで実行、UIはブロックしない）
   useEffect(() => {
@@ -930,92 +948,70 @@ export function UnifiedApp() {
   // デモモードフラグ
   const [demoMode] = useState(isDemo);
 
-  // Firestoreからリアルタイムで物件データを読み込む（リトライ付き）
+  // Cloud Function経由で物件データを読み込む（LINE内ブラウザ対応）
   useEffect(() => {
-    // 認証完了まで待つ（デモモードは除く）
+    // ロール選択まで待つ
+    if (!userRole) {
+      console.log('[Properties] Waiting for role selection before loading properties...');
+      return;
+    }
+    // ホストの場合は認証完了まで待つ
     if (!demoMode && userRole === 'host' && !profile?.userId) {
-      console.log('[Firestore] Waiting for authentication before loading properties...');
+      console.log('[Properties] Waiting for authentication before loading properties...');
       return;
     }
 
-    let unsubscribe: (() => void) | null = null;
     let retryTimeout: NodeJS.Timeout | null = null;
     let retryCount = 0;
     let isComponentMounted = true;
 
-    const setupListener = () => {
+    const fetchProperties = async () => {
       setIsLoadingProperties(true);
-      console.log('[Firestore] Loading properties... (attempt', retryCount + 1, ')');
+      console.log('[Properties] Loading via Cloud Function... (attempt', retryCount + 1, ')');
 
       try {
-        unsubscribe = onSnapshot(
-          collection(db, PROPERTIES_COLLECTION),
-          (snapshot) => {
-            if (!isComponentMounted) return;
+        const { getProperties } = await import('@/lib/functions');
+        // ホストは自分の物件のみ取得
+        const hostIdFilter = userRole === 'host' ? profile?.userId : undefined;
+        const result = await getProperties(hostIdFilter);
 
-            const firestoreProperties: MockProperty[] = snapshot.docs.map(doc => ({
-              ...doc.data(),
-              id: doc.id,
-            })) as MockProperty[];
-
-            console.log('[Firestore] ✓ Properties loaded:', firestoreProperties.length);
-
-            // Firestoreの物件と初期物件をマージ
-            const firestoreIds = new Set(firestoreProperties.map(p => p.id));
-            const initialNotInFirestore = INITIAL_MOCK_PROPERTIES.filter(p => !firestoreIds.has(p.id));
-            setProperties([...initialNotInFirestore, ...firestoreProperties]);
-            setIsLoadingProperties(false);
-            setLastRefreshed(new Date());
-            retryCount = 0; // 成功したらリトライカウントをリセット
-          },
-          (error) => {
-            console.error('[Firestore] ✗ Snapshot error:', error);
-
-            if (!isComponentMounted) return;
-
-            // エラーが起きたら指数バックオフでリトライ
-            retryCount++;
-            const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 30000); // 最大30秒
-            console.log(`[Firestore] Retrying in ${delay}ms...`);
-
-            setIsLoadingProperties(false);
-
-            retryTimeout = setTimeout(() => {
-              if (isComponentMounted) {
-                // 前のリスナーをクリーンアップしてから再試行
-                if (unsubscribe) {
-                  unsubscribe();
-                  unsubscribe = null;
-                }
-                setupListener();
-              }
-            }, delay);
-          }
-        );
-      } catch (error) {
-        console.error('[Firestore] Setup error:', error);
         if (!isComponentMounted) return;
 
-        // セットアップエラーの場合もリトライ
-        retryCount++;
-        const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 30000);
-        console.log(`[Firestore] Setup failed, retrying in ${delay}ms...`);
+        const firestoreProperties: MockProperty[] = result.properties as unknown as MockProperty[];
+        console.log('[Properties] ✓ Properties loaded:', firestoreProperties.length, 'for', userRole);
 
-        retryTimeout = setTimeout(() => {
-          if (isComponentMounted) {
-            setupListener();
-          }
-        }, delay);
+        // Firestoreの物件と初期物件をマージ
+        const firestoreIds = new Set(firestoreProperties.map(p => p.id));
+        const initialNotInFirestore = INITIAL_MOCK_PROPERTIES.filter(p => !firestoreIds.has(p.id));
+        setProperties([...initialNotInFirestore, ...firestoreProperties]);
+        setIsLoadingProperties(false);
+        setLastRefreshed(new Date());
+        retryCount = 0; // 成功したらリトライカウントをリセット
+      } catch (error) {
+        console.error('[Properties] ✗ Cloud Function error:', error);
+
+        if (!isComponentMounted) return;
+
+        // エラーが起きたら指数バックオフでリトライ
+        retryCount++;
+        if (retryCount <= 3) {
+          const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 10000); // 最大10秒
+          console.log(`[Properties] Retrying in ${delay}ms...`);
+          setIsLoadingProperties(false);
+          retryTimeout = setTimeout(fetchProperties, delay);
+        } else {
+          console.error('[Properties] Max retries reached');
+          setIsLoadingProperties(false);
+        }
       }
     };
 
     // 初回読み込み開始
-    setupListener();
+    fetchProperties();
 
     // クリーンアップ
     return () => {
       isComponentMounted = false;
-      if (unsubscribe) unsubscribe();
       if (retryTimeout) clearTimeout(retryTimeout);
     };
   }, [demoMode, userRole, profile?.userId]); // 認証完了時に再実行
@@ -1038,84 +1034,64 @@ export function UnifiedApp() {
     }
   }, [userRole, isLoadingProperties, properties.length, hasCompletedOnboarding, profile?.userId]);
 
-  // Firestoreからリアルタイムで公開タスクを読み込む（リトライ付き）
+  // Cloud Function経由で公開タスクを読み込む（LINE内ブラウザ対応）
   useEffect(() => {
-    // 認証完了まで待つ（デモモードまたはクルーの場合）
+    // 認証完了まで待つ
     if (!demoMode && !profile?.userId) {
-      console.log('[Firestore] Waiting for authentication before loading tasks...');
+      console.log('[Tasks] Waiting for authentication before loading tasks...');
+      return;
+    }
+    // ロール選択まで待つ
+    if (!userRole) {
+      console.log('[Tasks] Waiting for role selection before loading tasks...');
       return;
     }
 
-    let unsubscribe: (() => void) | null = null;
+    let isComponentMounted = true;
     let retryTimeout: NodeJS.Timeout | null = null;
     let retryCount = 0;
-    let isComponentMounted = true;
 
-    const setupListener = () => {
-      console.log('[Firestore] Loading published tasks... (attempt', retryCount + 1, ')');
+    const fetchTasks = async () => {
+      console.log('[Tasks v2] Loading via Cloud Function... (attempt', retryCount + 1, ') userRole:', userRole, 'userId:', profile?.userId);
 
       try {
-        unsubscribe = onSnapshot(
-          collection(db, PUBLISHED_TASKS_COLLECTION),
-          (snapshot) => {
-            if (!isComponentMounted) return;
+        const { getPublishedTasks } = await import('@/lib/functions');
+        // ホストは自分のタスクのみ、クルーは公開タスク+担当タスク
+        const options = userRole === 'host'
+          ? { hostId: profile?.userId }
+          : { crewId: profile?.userId };
+        console.log('[Tasks v2] Calling with options:', options);
+        const result = await getPublishedTasks(options);
 
-            const firestoreTasks: TaskForMap[] = snapshot.docs.map(doc => ({
-              ...doc.data(),
-              id: doc.id,
-            })) as TaskForMap[];
-
-            console.log('[Firestore] ✓ Published tasks loaded:', firestoreTasks.length);
-            setPublishedTasks(firestoreTasks);
-            retryCount = 0; // 成功したらリトライカウントをリセット
-          },
-          (error) => {
-            console.error('[Firestore] ✗ Published tasks error:', error);
-
-            if (!isComponentMounted) return;
-
-            // エラーが起きたら指数バックオフでリトライ
-            retryCount++;
-            const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 30000);
-            console.log(`[Firestore] Retrying tasks in ${delay}ms...`);
-
-            retryTimeout = setTimeout(() => {
-              if (isComponentMounted) {
-                if (unsubscribe) {
-                  unsubscribe();
-                  unsubscribe = null;
-                }
-                setupListener();
-              }
-            }, delay);
-          }
-        );
-      } catch (error) {
-        console.error('[Firestore] Tasks setup error:', error);
         if (!isComponentMounted) return;
 
-        retryCount++;
-        const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 30000);
-        console.log(`[Firestore] Tasks setup failed, retrying in ${delay}ms...`);
+        const tasks = result.tasks as unknown as TaskForMap[];
+        console.log('[Tasks] ✓ Loaded:', tasks.length, 'tasks for', userRole);
+        setPublishedTasks(tasks);
+        retryCount = 0;
+      } catch (error) {
+        console.error('[Tasks] ✗ Cloud Function error:', error);
 
-        retryTimeout = setTimeout(() => {
-          if (isComponentMounted) {
-            setupListener();
-          }
-        }, delay);
+        if (!isComponentMounted) return;
+
+        // エラー時はリトライ
+        retryCount++;
+        if (retryCount <= 3) {
+          const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 10000);
+          console.log(`[Tasks] Retrying in ${delay}ms...`);
+          retryTimeout = setTimeout(fetchTasks, delay);
+        }
       }
     };
 
-    // 初回読み込み開始
-    setupListener();
+    fetchTasks();
 
     // クリーンアップ
     return () => {
       isComponentMounted = false;
-      if (unsubscribe) unsubscribe();
       if (retryTimeout) clearTimeout(retryTimeout);
     };
-  }, [demoMode, profile?.userId]); // 認証完了時に再実行
+  }, [demoMode, profile?.userId, userRole]); // 認証完了時・ロール変更時に再実行
 
   // Firestoreからリアルタイムで予約データを読み込む（ホスト用）
   useEffect(() => {
@@ -1597,13 +1573,22 @@ export function UnifiedApp() {
 
   // 物件登録完了（Google Places APIで住所→座標変換）
   const handleRegisterProperty = useCallback(async () => {
+    console.log('[Register v2] Starting registration - profile:', profile?.userId);
+
+    // 最初にhostIdをチェック
+    if (!profile?.userId) {
+      console.error('[Register v2] No profile.userId at start!');
+      alert('ログイン情報が取得できませんでした。\nアプリを再起動してください。');
+      return;
+    }
+
     if (!fetchedPropertyData || !cleaningEstimate || !detailedAddress.trim()) return;
 
     setIsGeocodingAddress(true);
 
     try {
       // Google Places プロキシで住所から座標を取得
-      console.log('[Register] Geocoding address:', detailedAddress);
+      console.log('[Register v2] Geocoding address:', detailedAddress);
       const placesUrl = `https://mapika.jp/api/google-places-proxy.php?query=${encodeURIComponent(detailedAddress)}&region=jp`;
       const placesResponse = await fetch(placesUrl);
       const placesData = await placesResponse.json();
@@ -1630,6 +1615,7 @@ export function UnifiedApp() {
       // 新しい物件を作成
       const newProperty: MockProperty = {
         id: `prop-${Date.now()}`,
+        hostId: profile?.userId, // 物件オーナーのユーザーIDを設定
         name: fetchedPropertyData.name,
         status: 'vacant',
         address: detailedAddress, // 入力された詳細住所を使用
@@ -1645,26 +1631,51 @@ export function UnifiedApp() {
         photos: fetchedPropertyData.photos,
       };
 
-      // 物件リストに追加してサーバーに保存
+      // hostIdがない場合はエラー
+      if (!newProperty.hostId) {
+        console.error('[Property Register] No hostId - profile:', profile);
+        alert('ログイン情報が取得できませんでした。アプリを再起動してください。');
+        setIsGeocodingAddress(false);
+        return;
+      }
+
+      // Firestoreに保存
+      await savePropertyToFirestore(newProperty);
+      console.log('[Property Register] Saved to Firestore:', newProperty.id);
+
+      // 即座にローカルステートに追加して表示
       setProperties(prev => [...prev, newProperty]);
-      savePropertyToFirestore(newProperty);
+      console.log('[Property Register] Added to local state:', newProperty.id);
 
-      console.log('[Property Register] Registered:', newProperty);
-
-      // リセットして管理物件タブへ移動
+      // リセット
       setAirbnbUrl('');
       setFetchedPropertyData(null);
       setCleaningEstimate(null);
       setFetchError(null);
       setDetailedAddress('');
-      setActiveTab('list');
+      setActiveTab('properties');
+
+      // サーバーから最新データを取得して同期（バックグラウンドで）
+      console.log('[Property Register] Syncing with server...');
+      setTimeout(async () => {
+        try {
+          const { getProperties } = await import('@/lib/functions');
+          const hostIdFilter = profile?.userId;
+          const result = await getProperties(hostIdFilter);
+          const firestoreProperties = result.properties as unknown as MockProperty[];
+          setProperties(firestoreProperties);
+          console.log('[Property Register] Synced with server:', firestoreProperties.length);
+        } catch (err) {
+          console.error('[Property Register] Sync failed:', err);
+        }
+      }, 1000); // 1秒後にサーバーと同期
     } catch (error) {
       console.error('[Geocoding] Error:', error);
       alert('住所の処理中にエラーが発生しました。もう一度お試しください。');
     } finally {
       setIsGeocodingAddress(false);
     }
-  }, [fetchedPropertyData, cleaningEstimate, airbnbUrl, detailedAddress]);
+  }, [fetchedPropertyData, cleaningEstimate, airbnbUrl, detailedAddress, profile]);
 
   // 物件削除
   const handleDeleteProperties = useCallback(() => {
@@ -1880,6 +1891,10 @@ export function UnifiedApp() {
                     setSelectedTask(task);
                   }
                 }
+              }}
+              onOpenStripeRegistration={() => {
+                // Stripe本人確認モーダルを開く
+                setShowStripeSetupModal(true);
               }}
             />
           )}
@@ -4914,13 +4929,18 @@ export function UnifiedApp() {
                     </button>
                     <button
                       onClick={async () => {
+                        // profile がなければ登録しない
+                        if (!profile?.userId) {
+                          alert('ログイン情報が取得できませんでした。\nアプリを再起動してください。');
+                          return;
+                        }
                         await handleRegisterProperty();
                         setShowPropertyRegisterModal(false);
                       }}
-                      disabled={!detailedAddress.trim() || isGeocodingAddress}
+                      disabled={!detailedAddress.trim() || isGeocodingAddress || !profile?.userId}
                       className="flex-1 py-4 bg-[#00BF00] text-white rounded-xl font-bold text-lg shadow-lg hover:bg-[#00A000] transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:shadow-none"
                     >
-                      {isGeocodingAddress ? '登録中...' : '登録する'}
+                      {isGeocodingAddress ? '登録中...' : !profile?.userId ? 'ログイン待ち...' : '登録する'}
                     </button>
                   </div>
                 </div>

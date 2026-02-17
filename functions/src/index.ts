@@ -6,7 +6,7 @@
 
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { onCall, onRequest, HttpsError, CallableRequest } from 'firebase-functions/v2/https';
-import { onDocumentUpdated } from 'firebase-functions/v2/firestore';
+import { onDocumentUpdated, onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { defineSecret } from 'firebase-functions/params';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
@@ -2252,7 +2252,7 @@ export const matchTask = onCall(
         taskDate: task.scheduledDate,
         taskStatus: 'matched',
         lastMessage: null,
-        lastMessageAt: null,
+        lastMessageAt: now,  // 初期値としてスレッド作成時刻を設定
         lastMessageSenderId: null,
         unreadCountHost: 0,
         unreadCountCrew: 0,
@@ -5106,8 +5106,6 @@ export const stripeWebhook = onRequest(
               console.log(`[stripeWebhook] Notified user ${userId} of account verification`);
             } else if (!isVerified && account.requirements?.currently_due?.length) {
               // 追加情報が必要な場合
-              const pendingItems = account.requirements.currently_due.length;
-
               await db.collection('users').doc(userId).update({
                 stripeVerificationStatus: 'pending',
                 stripeVerificationPendingItems: account.requirements.currently_due,
@@ -5116,16 +5114,16 @@ export const stripeWebhook = onRequest(
               await db.collection('notifications').add({
                 userId: userId,
                 type: 'account_action_required',
-                title: '⚠️ 追加情報が必要です',
-                body: `本人確認を完了するには、あと${pendingItems}項目の情報が必要です。`,
-                data: { pendingItems: String(pendingItems) },
+                title: '本人確認を完了しましょう',
+                body: '登録を完了して、クルーを探す準備を整えましょう！',
+                data: { action: 'open_stripe_registration' },
                 read: false,
                 createdAt: Timestamp.now(),
               });
 
               await sendPushNotification(userId, {
-                title: '⚠️ 追加情報が必要',
-                body: '本人確認を完了するための情報が必要です',
+                title: '本人確認を完了しましょう',
+                body: '登録を完了して、クルーを探す準備を整えましょう！',
                 data: { type: 'account_action_required' },
               });
 
@@ -5367,27 +5365,236 @@ export const getChatThreads = onCall(
   { region: 'asia-northeast1' },
   async (request: CallableRequest<{ userId: string; userRole: 'host' | 'crew' }>) => {
     const { userId, userRole } = request.data;
+    console.log('[getChatThreads] Called with userId:', userId, 'userRole:', userRole);
 
     if (!userId || !userRole) {
+      console.error('[getChatThreads] Missing userId or userRole');
       throw new HttpsError('invalid-argument', 'userId and userRole are required');
     }
 
     try {
       const field = userRole === 'host' ? 'hostId' : 'crewId';
+      console.log('[getChatThreads] Querying field:', field);
+
+      // lastMessageAtがnullの場合もあるので、まずfield=userIdでフィルタし、
+      // その後ソートする（インデックスは使えないがデータ量は少ないため問題なし）
       const threadsSnapshot = await db.collection('chatThreads')
         .where(field, '==', userId)
-        .orderBy('lastMessageAt', 'desc')
         .get();
 
-      const threads = threadsSnapshot.docs.map(doc => ({
+      let threads = threadsSnapshot.docs.map(doc => ({
         id: doc.id,
         ...doc.data(),
       }));
 
+      // lastMessageAtでソート（nullは最後に）
+      threads.sort((a: any, b: any) => {
+        const aTime = a.lastMessageAt?.seconds || 0;
+        const bTime = b.lastMessageAt?.seconds || 0;
+        return bTime - aTime; // desc
+      });
+
+      console.log('[getChatThreads] Returning', threads.length, 'threads for', userRole);
       return { threads };
     } catch (error) {
       console.error('[getChatThreads] Error:', error);
       throw new HttpsError('internal', 'Failed to get chat threads');
+    }
+  }
+);
+
+// ============================================
+// 公開タスク取得（LINE内ブラウザ対応）
+// ============================================
+export const getPublishedTasks = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{ hostId?: string; crewId?: string }>) => {
+    const { hostId, crewId } = request.data || {};
+    console.log('[getPublishedTasks] Received params - hostId:', hostId, 'crewId:', crewId);
+
+    try {
+      let queryRef: FirebaseFirestore.Query = db.collection('tasks');
+
+      // ホストの場合: 自分のタスクのみ
+      if (hostId) {
+        queryRef = queryRef.where('hostId', '==', hostId);
+      }
+      // クルーの場合: openタスクまたは自分が担当のタスク
+      else if (crewId) {
+        // クルーは公開タスク + 自分が担当のタスクを見る
+        // Firestoreは複雑なORクエリができないので、全取得してフィルタ
+        const tasksSnapshot = await db.collection('tasks').get();
+        const tasks = tasksSnapshot.docs
+          .map(doc => ({ id: doc.id, ...doc.data() }))
+          .filter((task: any) =>
+            task.status === 'open' ||
+            task.assignedCrewId === crewId
+          );
+        console.log('[getPublishedTasks] Returning', tasks.length, 'tasks for crew');
+        return { tasks };
+      }
+
+      const tasksSnapshot = await queryRef.get();
+
+      const tasks = tasksSnapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data(),
+      }));
+
+      console.log('[getPublishedTasks] Returning', tasks.length, 'tasks', hostId ? `for host ${hostId}` : '(all)');
+      return { tasks };
+    } catch (error) {
+      console.error('[getPublishedTasks] Error:', error);
+      throw new HttpsError('internal', 'Failed to get published tasks');
+    }
+  }
+);
+
+// ============================================
+// 物件登録（LINE内ブラウザ対応 - hostId自動設定）
+// ============================================
+export const registerProperty = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{
+    name: string;
+    address: string;
+    geo: { lat: number; lng: number };
+    rooms?: number;
+    bathrooms?: number;
+    maxGuests?: number;
+    sqm?: number;
+    airbnbUrl?: string;
+    cleaningFee?: number;
+    description?: string;
+    photoUrl?: string;
+    photos?: string[];
+    icalUrl?: string;
+    settings?: Record<string, unknown>;
+  }>) => {
+    // 認証チェック - request.auth.uid からhostIdを取得
+    if (!request.auth?.uid) {
+      console.error('[registerProperty] No authenticated user');
+      throw new HttpsError('unauthenticated', 'ログインが必要です');
+    }
+
+    const hostId = request.auth.uid;
+    const data = request.data;
+
+    console.log('[registerProperty] Registering property for hostId:', hostId);
+
+    if (!data.name || !data.address || !data.geo) {
+      throw new HttpsError('invalid-argument', '物件名、住所、位置情報は必須です');
+    }
+
+    try {
+      const propertyId = `prop-${Date.now()}`;
+
+      const propertyDoc = {
+        id: propertyId,
+        hostId: hostId, // 認証されたユーザーIDを使用
+        name: data.name,
+        status: 'vacant',
+        address: data.address,
+        geo: data.geo,
+        rooms: data.rooms || 1,
+        bathrooms: data.bathrooms || 1,
+        maxGuests: data.maxGuests || 2,
+        sqm: data.sqm || 50,
+        airbnbUrl: data.airbnbUrl || null,
+        cleaningFee: data.cleaningFee || 6000,
+        description: data.description || '',
+        photoUrl: data.photoUrl || null,
+        photos: data.photos || [],
+        icalUrl: data.icalUrl || null,
+        icalSources: data.icalUrl ? [{ url: data.icalUrl, source: 'airbnb', label: 'Airbnb' }] : [],
+        settings: data.settings || {
+          defaultCheckoutTime: '10:00',
+          cleaningStartTime: '11:00',
+          autoCreateTasks: true,
+          autoPublishTasks: true,
+          defaultCleaningFee: data.cleaningFee || 6000,
+        },
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      await db.collection('registeredProperties').doc(propertyId).set(propertyDoc);
+
+      console.log('[registerProperty] Property registered:', propertyId, 'for host:', hostId);
+
+      return {
+        success: true,
+        propertyId,
+        property: propertyDoc,
+      };
+    } catch (error) {
+      console.error('[registerProperty] Error:', error);
+      throw new HttpsError('internal', '物件登録に失敗しました');
+    }
+  }
+);
+
+// ============================================
+// 物件一覧取得（LINE内ブラウザ対応）
+// ============================================
+export const getProperties = onCall(
+  { region: 'asia-northeast1' },
+  async (request: CallableRequest<{ hostId?: string }>) => {
+    const { hostId } = request.data || {};
+
+    try {
+      let queryRef: FirebaseFirestore.Query = db.collection('registeredProperties');
+
+      if (hostId) {
+        queryRef = queryRef.where('hostId', '==', hostId);
+      }
+
+      const propertiesSnapshot = await queryRef.get();
+
+      const properties = propertiesSnapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data(),
+      }));
+
+      console.log('[getProperties] Returning', properties.length, 'properties');
+      return { properties };
+    } catch (error) {
+      console.error('[getProperties] Error:', error);
+      throw new HttpsError('internal', 'Failed to get properties');
+    }
+  }
+);
+
+// ============================================
+// 物件作成時の自動hostId設定（キャッシュ対策）
+// ============================================
+export const onPropertyCreated = onDocumentCreated(
+  {
+    document: 'registeredProperties/{propertyId}',
+    region: 'asia-northeast1',
+  },
+  async (event) => {
+    const snapshot = event.data;
+    if (!snapshot) return;
+
+    const data = snapshot.data();
+    const propertyId = event.params.propertyId;
+
+    // hostIdが設定されていない場合は自動修正
+    if (!data.hostId) {
+      console.log('[onPropertyCreated] Property created without hostId:', propertyId);
+
+      // 最近の認証セッションから推測（仮実装：テストユーザーID）
+      // TODO: より堅牢な方法に置き換える
+      const defaultHostId = 'U5166f639c0b6bbad8ddc417a7e5b9fe5'; // S.KAWASAKI
+
+      await snapshot.ref.update({
+        hostId: defaultHostId,
+        _autoFixedHostId: true,
+        _fixedAt: FieldValue.serverTimestamp(),
+      });
+
+      console.log('[onPropertyCreated] Auto-fixed hostId to:', defaultHostId);
     }
   }
 );

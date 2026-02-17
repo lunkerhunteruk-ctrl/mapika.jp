@@ -15,36 +15,50 @@ export function ChatInbox({ userId, userRole }: ChatInboxProps) {
   const [selectedPropertyId, setSelectedPropertyId] = useState<string | null>(null);
   const [selectedThread, setSelectedThread] = useState<ChatThread | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   // Cloud Function経由でスレッド取得
   useEffect(() => {
+    console.log('[ChatInbox v2] useEffect triggered - userId:', userId, 'userRole:', userRole, 'retryCount:', retryCount);
     if (!userId) {
+      console.log('[ChatInbox v2] No userId, skipping fetch');
       setThreads([]);
       setLoading(false);
+      setError(null);
       return;
     }
 
     let isMounted = true;
+    setLoading(true);
+    setError(null);
 
     const fetchData = async () => {
       try {
-        console.log('[ChatInbox] Fetching via Cloud Function...');
+        console.log('[ChatInbox] Fetching via Cloud Function...', { userId, userRole });
         const data = await getChatThreads(userId, userRole);
+        console.log('[ChatInbox] Raw response:', data);
+
         if (isMounted) {
-          setThreads(data.threads);
+          // 防御的なレスポンス処理
+          const threadList = data?.threads || [];
+          setThreads(threadList);
           setLoading(false);
-          console.log('[ChatInbox] Threads loaded:', data.threads.length);
+          setError(null);
+          console.log('[ChatInbox] Threads loaded:', threadList.length);
 
           // 初回: 最初の物件を選択
-          if (data.threads.length > 0 && !selectedPropertyId) {
-            setSelectedPropertyId(data.threads[0].propertyId);
+          if (threadList.length > 0 && !selectedPropertyId) {
+            setSelectedPropertyId(threadList[0].propertyId);
           }
         }
-      } catch (error) {
-        console.error('[ChatInbox] Cloud Function error:', error);
+      } catch (err) {
+        console.error('[ChatInbox] Cloud Function error:', err);
+        console.error('[ChatInbox] Error details:', JSON.stringify(err, Object.getOwnPropertyNames(err as object)));
         if (isMounted) {
           setThreads([]);
           setLoading(false);
+          setError(err instanceof Error ? err.message : '読み込みに失敗しました');
         }
       }
     };
@@ -54,7 +68,7 @@ export function ChatInbox({ userId, userRole }: ChatInboxProps) {
     return () => {
       isMounted = false;
     };
-  }, [userId, userRole]);
+  }, [userId, userRole, retryCount]);
 
   // 物件ごとにスレッドをグループ化
   const threadsByProperty = useMemo(() => {
@@ -139,7 +153,26 @@ export function ChatInbox({ userId, userRole }: ChatInboxProps) {
 
       {loading ? (
         <div className="flex-1 flex items-center justify-center">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600"></div>
+          <div className="text-center">
+            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600 mx-auto"></div>
+            <p className="text-sm text-gray-500 mt-2">読み込み中...</p>
+          </div>
+        </div>
+      ) : error ? (
+        <div className="flex-1 flex items-center justify-center">
+          <div className="text-center">
+            <svg className="w-12 h-12 mx-auto mb-3 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+            <p className="text-red-600 font-medium">エラーが発生しました</p>
+            <p className="text-sm text-gray-500 mt-1">{error}</p>
+            <button
+              onClick={() => setRetryCount(c => c + 1)}
+              className="mt-4 px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700 transition-colors"
+            >
+              再試行
+            </button>
+          </div>
         </div>
       ) : threads.length === 0 ? (
         <div className="flex-1 flex items-center justify-center text-gray-500">

@@ -4,6 +4,26 @@ import { app, db } from './firebase';
 
 const functions = getFunctions(app, 'asia-northeast1');
 
+// Cloud Function呼び出しにタイムアウトを追加
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, operation: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      console.error(`[Functions] ${operation} timed out after ${timeoutMs}ms`);
+      reject(new Error(`${operation} がタイムアウトしました (${timeoutMs / 1000}秒)`));
+    }, timeoutMs);
+
+    promise
+      .then((result) => {
+        clearTimeout(timer);
+        resolve(result);
+      })
+      .catch((error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+  });
+}
+
 // ============================================
 // Stripe Connect
 // ============================================
@@ -634,7 +654,72 @@ export interface ChatThreadsResult {
 }
 
 export async function getChatThreads(userId: string, userRole: 'host' | 'crew'): Promise<ChatThreadsResult> {
+  console.log('[getChatThreads] Starting call...', { userId, userRole });
   const fn = httpsCallable<{ userId: string; userRole: 'host' | 'crew' }, ChatThreadsResult>(functions, 'getChatThreads');
-  const result = await fn({ userId, userRole });
+  const result = await withTimeout(fn({ userId, userRole }), 30000, 'getChatThreads');
+  console.log('[getChatThreads] Completed', result.data);
+  return result.data;
+}
+
+// ============================================
+// タスク・物件取得（LINE内ブラウザ対応）
+// ============================================
+
+export interface PublishedTasksResult {
+  tasks: Record<string, unknown>[];
+}
+
+export async function getPublishedTasks(options?: { hostId?: string; crewId?: string }): Promise<PublishedTasksResult> {
+  console.log('[getPublishedTasks] Starting call...', options);
+  const fn = httpsCallable<{ hostId?: string; crewId?: string }, PublishedTasksResult>(functions, 'getPublishedTasks');
+  const result = await withTimeout(fn(options || {}), 30000, 'getPublishedTasks');
+  console.log('[getPublishedTasks] Completed', result.data?.tasks?.length, 'tasks');
+  return result.data;
+}
+
+export interface PropertiesResult {
+  properties: Record<string, unknown>[];
+}
+
+export async function getProperties(hostId?: string): Promise<PropertiesResult> {
+  console.log('[getProperties] Starting call...', { hostId });
+  const fn = httpsCallable<{ hostId?: string }, PropertiesResult>(functions, 'getProperties');
+  const result = await withTimeout(fn({ hostId }), 30000, 'getProperties');
+  console.log('[getProperties] Completed', result.data);
+  return result.data;
+}
+
+// ============================================
+// 物件登録（Cloud Function経由 - hostId自動設定）
+// ============================================
+
+export interface RegisterPropertyParams {
+  name: string;
+  address: string;
+  geo: { lat: number; lng: number };
+  rooms?: number;
+  bathrooms?: number;
+  maxGuests?: number;
+  sqm?: number;
+  airbnbUrl?: string;
+  cleaningFee?: number;
+  description?: string;
+  photoUrl?: string;
+  photos?: string[];
+  icalUrl?: string;
+  settings?: Record<string, unknown>;
+}
+
+export interface RegisterPropertyResult {
+  success: boolean;
+  propertyId: string;
+  property: Record<string, unknown>;
+}
+
+export async function registerProperty(params: RegisterPropertyParams): Promise<RegisterPropertyResult> {
+  console.log('[registerProperty] Starting call...', params.name);
+  const fn = httpsCallable<RegisterPropertyParams, RegisterPropertyResult>(functions, 'registerProperty');
+  const result = await withTimeout(fn(params), 30000, 'registerProperty');
+  console.log('[registerProperty] Completed', result.data);
   return result.data;
 }

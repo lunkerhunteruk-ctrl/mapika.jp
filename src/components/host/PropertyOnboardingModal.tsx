@@ -1,7 +1,5 @@
 import { useState } from 'react';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
-import { manualSyncIcal, fetchAirbnbOgp, getMarketPrice } from '@/lib/functions';
+import { manualSyncIcal, fetchAirbnbOgp, getMarketPrice, registerProperty } from '@/lib/functions';
 import { initializeChecklist } from '@/components/host/CleaningChecklistEditor';
 
 interface AirbnbPropertyData {
@@ -157,7 +155,8 @@ async function geocodeAddress(address: string): Promise<{ lat: number; lng: numb
 
 type Step = 'welcome' | 'airbnb' | 'ical' | 'registering' | 'success';
 
-export function PropertyOnboardingModal({ userId, onComplete, onSkip }: PropertyOnboardingModalProps) {
+export function PropertyOnboardingModal({ userId: _userId, onComplete, onSkip }: PropertyOnboardingModalProps) {
+  // _userId は Cloud Function で認証から取得するため未使用
   const [step, setStep] = useState<Step>('welcome');
   const [airbnbUrl, setAirbnbUrl] = useState('');
   const [icalUrl, setIcalUrl] = useState('');
@@ -286,15 +285,10 @@ export function PropertyOnboardingModal({ userId, onComplete, onSkip }: Property
         console.warn('[Register] Failed to get market price, using estimate:', priceError);
       }
 
-      // 物件IDを生成（UnifiedApp.tsxと同じフォーマット）
-      const propertyId = `prop-${Date.now()}`;
-
-      // 物件データを作成（UnifiedApp.tsxのMockProperty + iCal設定）
-      const propertyDoc = {
-        id: propertyId,
-        hostId: userId,
+      // Cloud Function経由で物件を登録（hostIdは認証から自動設定）
+      console.log('[Onboarding] Registering property via Cloud Function...');
+      const result = await registerProperty({
         name: propertyData.name,
-        status: 'vacant',
         address: detailedAddress,
         geo,
         rooms: propertyData.rooms,
@@ -306,26 +300,20 @@ export function PropertyOnboardingModal({ userId, onComplete, onSkip }: Property
         description: propertyData.description,
         photoUrl: propertyData.photoUrl,
         photos: propertyData.photos,
-        // iCal設定
-        icalUrl: icalUrl || null,
-        icalSources: icalUrl ? [{ url: icalUrl, source: 'airbnb' as const, label: 'Airbnb' }] : [],
-        // 自動化設定（完全自動化ON）
+        icalUrl: icalUrl || undefined,
         settings: {
           defaultCheckoutTime: '10:00',
           cleaningStartTime: '11:00',
           useOffsetForCleaningStart: true,
           cleaningStartOffset: { hours: 0, minutes: 30 },
           autoCreateTasks: true,
-          autoPublishTasks: true, // 完全自動化をデフォルトON
+          autoPublishTasks: true,
           defaultCleaningFee: marketCleaningFee,
-          cleaningChecklist: initializeChecklist(), // デフォルトチェックリストを設定
+          cleaningChecklist: initializeChecklist(),
         },
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
+      });
 
-      // Firestoreに保存
-      await setDoc(doc(db, 'registeredProperties', propertyId), propertyDoc);
+      const propertyId = result.propertyId;
       console.log('[Onboarding] Property registered:', propertyId);
 
       // iCal URLがあれば同期実行
@@ -360,11 +348,9 @@ export function PropertyOnboardingModal({ userId, onComplete, onSkip }: Property
         {/* Welcome Step */}
         {step === 'welcome' && (
           <div className="p-6 text-center">
-            {/* ロゴ/アイコン */}
-            <div className="w-24 h-24 mx-auto mb-6 rounded-full bg-gradient-to-br from-emerald-400 to-emerald-600 flex items-center justify-center shadow-lg">
-              <svg className="w-12 h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-              </svg>
+            {/* ロゴ */}
+            <div className="w-24 h-24 mx-auto mb-6 flex items-center justify-center">
+              <img src="/mapika.svg" alt="Mapika" className="w-20 h-20" />
             </div>
 
             <h2 className="text-2xl font-bold text-gray-800 mb-3">
